@@ -1,0 +1,47 @@
+# Rust build output
+/target
+**/*.rs.bk
+*.pdb
+
+# Release output (build.bat recreates it)
+/publish
+
+# Logs and crash reports (run-dev.bat writes logs/)
+/logs/
+*.log
+
+# Code signing: the script and certificates stay on the build machine
+/signing/
+*.pfx
+*.p12
+*.snk
+*.pem
+*.key
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Editors and tools
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.claude/settings.local.json
+CLAUDE.local.md
+__pycache__/
+
+# Temporary and OS files
+*.tmp
+*.bak
+*.orig
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Kept in git on purpose:
+#   Cargo.lock      this is an application, so builds should use the same versions
+#   vendor/pdfium/  the engine is embedded in the EXE at build time
+#   assets/         fonts, logos and icons compiled into the app

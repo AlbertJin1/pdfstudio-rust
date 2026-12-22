@@ -1,0 +1,67 @@
+[package]
+name = "pdfstudio"
+version = "4.0.0"
+edition = "2024"
+description = "PDF Studio — a local-first Windows PDF workspace, rebuilt in Rust with egui."
+authors = ["Jessie Albert Regualos"]
+license = "UNLICENSED"
+build = "build.rs"
+default-run = "PdfStudio"
+
+[[bin]]
+name = "PdfStudio"
+path = "src/main.rs"
+
+[dependencies]
+ab_glyph = "0.2.32"
+anyhow = "1.0.104"
+chrono = "0.4.45"
+directories = "6.0.0"
+docx-rs = "0.4.22"
+eframe = { version = "0.37.0", default-features = false, features = [
+    "accesskit",
+    "default_fonts",
+    "system_fonts",
+    "glow",
+    "wgpu",
+    "wayland",
+    "x11",
+    "clipboard",
+    "links",
+] }
+egui = "0.37.0"
+egui_extras = { version = "0.37.0", features = ["image"] }
+flate2 = "1.1.11"
+hex = "0.4.3"
+hostname = "0.4.2"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "tiff", "ico"] }
+imageproc = { version = "0.27.0", default-features = false }
+kamadak-exif = "0.6.2"
+lopdf = "0.47.0"
+open = "5.4.5"
+pdfium-render = "0.9.5"
+quick-xml = "0.38"
+rand = "0.9"
+rfd = "0.18.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+ureq = { version = "3.5.1", features = ["json"] }
+zip = { version = "9.5.0", default-features = false, features = ["deflate"] }
+
+[features]
+# Developer-only scripted UI testing (see src/ui/driver.rs). Never enabled for releases.
+uidriver = []
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+[profile.dev.package."*"]
+opt-level = 2
