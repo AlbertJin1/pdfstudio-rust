@@ -49,6 +49,12 @@ fn folder() -> PathBuf {
     crate::paths::data_dir().join("signatures")
 }
 
+/// A handwriting-style font when Windows has one.
+pub fn script_font() -> Option<ab_glyph::FontVec> {
+    let fonts = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| "C:\\Windows".into()).join("Fonts");
+    ["segoesc.ttf", "LHANDW.TTF", "BRUSHSCI.TTF", "Inkfree.ttf"].iter().find_map(|f| std::fs::read(fonts.join(f)).ok()).and_then(|b| ab_glyph::FontVec::try_from_vec(b).ok())
+}
+
 impl SignatureDialog {
     pub fn new() -> Self {
         let mut saved = Vec::new();
@@ -61,10 +67,6 @@ impl SignatureDialog {
                 }
             }
         }
-        // A handwriting-style font when Windows has one.
-        let windir = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| "C:\\Windows".into());
-        let script_font =
-            ["segoesc.ttf", "LHANDW.TTF", "BRUSHSCI.TTF", "Inkfree.ttf"].iter().find_map(|f| std::fs::read(windir.join("Fonts").join(f)).ok()).and_then(|b| ab_glyph::FontVec::try_from_vec(b).ok());
         Self {
             tab: if saved.is_empty() { Tab::Draw } else { Tab::Saved },
             strokes: Vec::new(),
@@ -75,7 +77,7 @@ impl SignatureDialog {
             saved,
             remember: true,
             error: String::new(),
-            script_font,
+            script_font: script_font(),
         }
     }
 

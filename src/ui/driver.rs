@@ -228,7 +228,7 @@ fn run(app: &mut App, ctx: &egui::Context, d: &mut Driver, line: &str) {
                 "text" => Some(Modal::TextOverlay(Default::default())),
                 "cover" => Some(Modal::CoverOverlay([255, 255, 255])),
                 "guide" => Some(Modal::Guide(super::tour::Tour::new(numbers.first().copied().unwrap_or(0.0) as usize))),
-                "about" => Some(Modal::About),
+                "about" => Some(Modal::About(Default::default())),
                 "shortcuts" => Some(Modal::Shortcuts),
                 "review" => Some(Modal::Review(Default::default())),
                 _ => None,

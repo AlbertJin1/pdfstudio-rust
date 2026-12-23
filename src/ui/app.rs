@@ -297,6 +297,9 @@ impl App {
         crate::instance::window(window, ctx);
         let raw: Vec<String> = std::env::args().skip(1).collect();
         app.open_arguments(ctx, &raw);
+        if !crate::paths::prepare() {
+            app.notify(format!("Settings cannot be saved: Windows does not allow writing to {}.", crate::paths::data_dir().display()), ToastKind::Error);
+        }
         super::splash::stage(2);
         app
     }

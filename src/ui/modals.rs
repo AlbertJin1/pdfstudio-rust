@@ -335,7 +335,7 @@ pub enum Modal {
     Confirm(ConfirmState),
     Review(ReviewState),
     Guide(super::tour::Tour),
-    About,
+    About(super::about::About),
     Shortcuts,
     UpdateReady,
 }
@@ -392,7 +392,7 @@ impl Modal {
             Modal::Confirm(s) => confirm_dialog(ctx, app, s),
             Modal::Review(s) => review_dialog(ctx, app, s),
             Modal::Guide(tour) => super::tour::show(ctx, app, tour),
-            Modal::About => about_dialog(ctx, app),
+            Modal::About(state) => super::about::show(state, ctx, app),
             Modal::Shortcuts => shortcuts_dialog(ctx),
             Modal::UpdateReady => update_dialog(ctx, app),
         }
@@ -2281,62 +2281,7 @@ fn review_dialog(ctx: &egui::Context, app: &mut App, s: &mut ReviewState) -> boo
 }
 
 // -------------------------------------------------------------------------------------------------------
-// About, shortcuts, update
-
-fn about_dialog(ctx: &egui::Context, app: &mut App) -> bool {
-    let p = pal();
-    let mut rate = false;
-    let (_, close) = dialog(ctx, "about", "", "About PDF Studio", 560.0, |ui| {
-        ui.horizontal(|ui| {
-            ui.add(egui::Image::new(&app.logos.app).fit_to_exact_size(Vec2::splat(64.0)));
-            ui.add_space(6.0);
-            ui.vertical(|ui| {
-                ui.label(RichText::new("PDF Studio").font(theme::bold(22.0)));
-                widgets::weak(ui, format!("Version {} · Rust edition for Windows", env!("CARGO_PKG_VERSION")));
-                widgets::small(ui, "Native Rust app · egui interface · PDFium engine");
-            });
-        });
-        ui.add_space(10.0);
-        widgets::weak(
-            ui,
-            "A local-first PDF workspace for store operations: organize and merge pages, edit PDF content, convert between PDF, Word and images, compress files, and edit photos — all on this computer, without uploading documents.",
-        );
-        ui.add_space(8.0);
-        for (icon, text) in [
-            (Icon::Layers, "Merge, reorder, rotate, split and export with watermarks, page numbers and AES-256 passwords"),
-            (Icon::FilePen, "Edit existing text and images, add text, signatures, highlights, shapes, stamps and notes"),
-            (Icon::FileText, "PDF to Word with native tables, Word to PDF, PDF to images, OCR"),
-            (Icon::Archive, "Image-aware compression to a % or MB target, verified after every run"),
-            (Icon::Shield, "Local processing only · verified updates from the IT Monitor"),
-        ] {
-            ui.horizontal(|ui| {
-                icons::icon(ui, icon, 16.0, p.accent_text);
-                ui.add(egui::Label::new(RichText::new(text).size(12.5)).wrap());
-            });
-        }
-        ui.add_space(12.0);
-        Frame::new().fill(p.surface2).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(14)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    widgets::small(ui, "Designed & developed by");
-                    ui.label(RichText::new("Jessie Albert Regualos").font(egui::FontId::new(20.0, egui::FontFamily::Name(theme::PDF_SERIF.into()))).italics().color(p.accent_text));
-                    widgets::small(ui, "IT · Robinsons Supermarket Corporation, Cagayan de Oro");
-                });
-            });
-        });
-        widgets::footer(ui, |ui| {
-            if widgets::secondary(ui, Icon::Star, "Rate PDF Studio").clicked() {
-                rate = true;
-            }
-        });
-    });
-    if rate {
-        app.modal = Some(Modal::Review(ReviewState::default()));
-        return false;
-    }
-    !close
-}
+// Shortcuts, update
 
 fn shortcuts_dialog(ctx: &egui::Context) -> bool {
     let groups: [(&str, &[(&str, &str)]); 4] = [

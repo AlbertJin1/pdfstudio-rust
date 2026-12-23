@@ -102,6 +102,8 @@ traffic for development.
 **Where data is kept.** Everything the app stores is in `%APPDATA%\PDF Studio` (Roaming) of the signed-in user: settings,
 signatures, recent sources, the extracted engine, downloaded updates and logs (`update.log`, `crash.log`).
 
+The folder, its subfolders and `settings.json` are created at the first start. *About* shows the path and opens it.
+
 **Updating from version 3.** Publish version 4 on the Monitor as usual. Version 3 downloads and verifies it, and version 4
 then takes the place of the old EXE under the same name and removes the old file. On its first start it copies the
 settings and signatures of version 3 (`src/legacy.rs`); version 3's own data is only read.

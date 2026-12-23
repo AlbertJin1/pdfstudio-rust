@@ -27,6 +27,7 @@ PDF Studio rebuilt as a fast native Windows app. Your settings and saved signatu
 - Slim scroll bars beside the content instead of on top of it.
 - Notifications have Open, Show in folder and Undo buttons, and wait while you point at them.
 - Panels in Edit PDF and Photo Editing can be collapsed and resized.
+- A new About window, with the app's files, update check and details for support in one place.
 - The guided tour points at the real controls, and clicking outside a dialog closes it.
 - Opening PDF Studio again brings the open window forward and loads the file there.
 

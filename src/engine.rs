@@ -49,7 +49,8 @@ fn candidate_paths() -> Vec<PathBuf> {
             paths.push(dir.join("resources").join(&name));
         }
     }
-    if let Ok(path) = extract_embedded() {
+    // The data folder of the user; the temporary folder only where Windows denies writing there.
+    if let Ok(path) = extract_embedded(&crate::paths::data_dir()).or_else(|_| extract_embedded(&std::env::temp_dir().join("PDF Studio"))) {
         paths.push(path);
     }
     if let Ok(dir) = std::env::current_dir() {
@@ -59,9 +60,9 @@ fn candidate_paths() -> Vec<PathBuf> {
 }
 
 #[cfg(embedded_pdfium)]
-fn extract_embedded() -> Result<PathBuf> {
+fn extract_embedded(root: &Path) -> Result<PathBuf> {
     static BYTES: &[u8] = include_bytes!(env!("PDFSTUDIO_PDFIUM_PATH"));
-    let dir = crate::paths::data_dir().join("runtime").join(env!("PDFSTUDIO_PDFIUM_SHA"));
+    let dir = root.join("runtime").join(env!("PDFSTUDIO_PDFIUM_SHA"));
     let target = dir.join(env!("PDFSTUDIO_PDFIUM_NAME"));
     if target.exists() && std::fs::metadata(&target).map(|m| m.len() as usize == BYTES.len()).unwrap_or(false) {
         return Ok(target);
@@ -86,7 +87,7 @@ fn extract_embedded() -> Result<PathBuf> {
 }
 
 #[cfg(not(embedded_pdfium))]
-fn extract_embedded() -> Result<PathBuf> {
+fn extract_embedded(_root: &Path) -> Result<PathBuf> {
     Err(anyhow!("no embedded engine"))
 }
 

@@ -239,7 +239,7 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) {
                 let about = widgets::icon_button(ui, Icon::Info, "About PDF Studio", true);
                 let end = about.rect;
                 if about.clicked() {
-                    app.modal = Some(Modal::About);
+                    app.modal = Some(Modal::About(Default::default()));
                 }
                 if widgets::icon_button(ui, Icon::Help, "User guide (F1)", true).clicked() {
                     app.modal = Some(Modal::Guide(super::tour::Tour::new(0)));
@@ -541,7 +541,7 @@ fn footer(app: &mut App, ui: &mut Ui, collapsed: bool) {
                 app.pick_files(&ctx, PickKind::Any);
             }
             if widgets::icon_button(ui, Icon::Shield, "Your files stay yours: processed on this device", true).clicked() {
-                app.modal = Some(Modal::About);
+                app.modal = Some(Modal::About(Default::default()));
             }
         });
         return;

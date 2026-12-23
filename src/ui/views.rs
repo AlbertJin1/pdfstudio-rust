@@ -29,7 +29,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    fn info(self) -> (Icon, &'static str, &'static str) {
+    pub(super) fn info(self) -> (Icon, &'static str, &'static str) {
         match self {
             Tool::EditPdf => (Icon::FilePen, "Edit PDF", "Edit text and images, add signatures, highlights, stamps and shapes"),
             Tool::Organize => (Icon::Layers, "Merge & organize", "Reorder, rotate, duplicate and combine pages from many files"),
@@ -45,7 +45,7 @@ impl Tool {
         }
     }
 
-    fn tone(self) -> (Color32, Color32) {
+    pub(super) fn tone(self) -> (Color32, Color32) {
         let p = pal();
         match self {
             Tool::EditPdf | Tool::Organize | Tool::ImageToText | Tool::Split => (p.tone_lavender, p.ink_lavender),
@@ -287,7 +287,7 @@ pub fn home(app: &mut App, ui: &mut Ui) {
                 });
                 widgets::right_row(ui, |ui| {
                     if widgets::button_ex(ui, Some(Icon::ArrowRight), "Learn more", Kind::Ghost, true).clicked() {
-                        app.modal = Some(Modal::About);
+                        app.modal = Some(Modal::About(Default::default()));
                     }
                 });
             });

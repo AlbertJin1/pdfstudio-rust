@@ -1,5 +1,6 @@
 //! The egui desktop interface.
 
+mod about;
 pub mod anim;
 pub mod app;
 #[cfg(feature = "uidriver")]

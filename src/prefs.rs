@@ -263,10 +263,13 @@ impl Prefs {
             // First start: version 3 may have been used on this computer.
             Err(_) => {
                 let taken = crate::legacy::import(&crate::paths::data_dir());
-                if let Some(prefs) = &taken {
+                // Without a file the import is tried again next time, so it is only skipped for good where there is no version 3.
+                let used = crate::paths::data_dir().join("Local Storage").exists();
+                let prefs = taken.clone().unwrap_or_default();
+                if taken.is_some() || !used {
                     prefs.save();
                 }
-                taken.unwrap_or_default()
+                prefs
             }
         };
         prefs.image_quality = prefs.image_quality.clamp(40, 100);
