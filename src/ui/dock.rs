@@ -243,8 +243,9 @@ pub fn foot(ui: &mut Ui, id: &'static str, add: impl FnOnce(&mut Ui)) {
 /// Scrolling content of a panel, with room for the scroll bar next to it.
 pub fn scroll(ui: &mut Ui, id: &'static str, add: impl FnOnce(&mut Ui)) {
     ui.spacing_mut().scroll.fade.strength = 0.0;
+    theme::bar_in_margin(ui, -3.0);
     egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
-        let width = ui.available_width() - 8.0;
+        let width = ui.available_width() - 14.0;
         ui.set_width(width);
         ui.add_space(12.0);
         add(ui);

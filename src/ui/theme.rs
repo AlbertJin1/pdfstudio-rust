@@ -288,6 +288,41 @@ pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+/// Slim rounded handle without a track, in a strip of its own next to the content.
+fn scroll_style(strong: bool) -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        floating: true,
+        foreground_color: true,
+        bar_width: 7.0,
+        floating_width: 5.0,
+        floating_allocated_width: 12.0,
+        bar_outer_margin: 2.0,
+        handle_min_length: 36.0,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        dormant_handle_opacity: if strong { 0.6 } else { 0.2 },
+        active_handle_opacity: if strong { 0.7 } else { 0.3 },
+        interact_handle_opacity: if strong { 0.9 } else { 0.42 },
+        ..egui::style::ScrollStyle::solid()
+    }
+}
+
+/// Puts the scroll bar into the empty margin right of the content, `reach` points outside it, so that nothing moves when
+/// the bar appears. A negative reach keeps it inside, for content that leaves the room itself.
+pub fn bar_in_margin(ui: &mut egui::Ui, reach: f32) {
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.floating_allocated_width = 0.0;
+    scroll.bar_outer_margin = -reach;
+}
+
+/// For a scrolling box within one that uses [`bar_in_margin`].
+pub fn bar_inside(ui: &mut egui::Ui) {
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.floating_allocated_width = 12.0;
+    scroll.bar_outer_margin = 2.0;
+}
+
 pub fn apply(ctx: &egui::Context, prefs: &Prefs, dark: bool) {
     super::anim::set_reduced(prefs.reduce_motion);
     let p = palette(prefs, dark);
@@ -312,7 +347,7 @@ pub fn apply(ctx: &egui::Context, prefs: &Prefs, dark: bool) {
         style.spacing.window_margin = Margin::same(18);
         style.spacing.combo_height = 320.0;
         style.spacing.slider_width = 170.0;
-        style.spacing.scroll = egui::style::ScrollStyle::thin();
+        style.spacing.scroll = scroll_style(prefs.high_contrast);
         style.animation_time = if prefs.reduce_motion { 0.0 } else { 0.12 };
         style.interaction.tooltip_delay = 0.35;
 

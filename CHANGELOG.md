@@ -24,6 +24,8 @@ PDF Studio rebuilt as a fast native Windows app. Your settings and saved signatu
 - 14 accent colours and 9 colour themes, or set your own with a picker or a colour code and save them.
 - Buttons, fields, switches, lists and menus redesigned with new icons and consistent alignment.
 - A startup splash appears at once and closing is immediate. Animations can be turned off with Reduce motion.
+- Slim scroll bars beside the content instead of on top of it.
+- Notifications have Open, Show in folder and Undo buttons, and wait while you point at them.
 - Panels in Edit PDF and Photo Editing can be collapsed and resized.
 - The guided tour points at the real controls, and clicking outside a dialog closes it.
 - Opening PDF Studio again brings the open window forward and loads the file there.

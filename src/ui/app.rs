@@ -63,12 +63,27 @@ pub enum ToastKind {
     Error,
 }
 
+/// What the buttons of a notification do.
+#[derive(Clone)]
+pub enum ToastAction {
+    None,
+    /// Open a saved file or folder, or show it in its folder.
+    Saved(PathBuf),
+    /// Undo the last page change, as long as the undo list still has this length.
+    Undo(usize),
+}
+
 pub struct Toast {
+    id: u64,
     pub text: String,
-    pub kind: ToastKind,
-    pub born: Instant,
-    pub until: Instant,
-    pub action: Option<(String, PathBuf)>,
+    kind: ToastKind,
+    action: ToastAction,
+    born: Instant,
+    /// Seconds on screen, in all and still to go. The time stands still under the pointer.
+    total: f32,
+    left: f32,
+    closing: bool,
+    rect: Rect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +193,9 @@ pub struct App {
     pub photo: Option<Box<PhotoEditor>>,
     pub modal: Option<Modal>,
     pub toasts: Vec<Toast>,
+    toast_count: u64,
+    /// When the time of the notifications was last counted.
+    toast_clock: Instant,
     pub job: Option<Job>,
     pub thumbs: Thumbs,
     pub monitor: Monitor,
@@ -246,6 +264,8 @@ impl App {
             photo: None,
             modal: None,
             toasts: Vec::new(),
+            toast_count: 0,
+            toast_clock: Instant::now(),
             job: None,
             thumbs: Thumbs::new(ctx),
             monitor: Monitor::start(ctx.clone()),
@@ -308,25 +328,33 @@ impl App {
     // Notifications and jobs
 
     pub fn notify(&mut self, text: impl Into<String>, kind: ToastKind) {
-        let text = text.into();
-        let secs = match kind {
-            ToastKind::Error => 8,
-            _ => 4,
-        };
-        self.toasts.retain(|t| t.text != text);
-        self.toasts.push(Toast { text, kind, born: Instant::now(), until: Instant::now() + Duration::from_secs(secs), action: None });
-        if self.toasts.len() > 4 {
-            self.toasts.remove(0);
-        }
+        self.push_toast(text.into(), kind, ToastAction::None);
     }
 
-    /// Success toast with an "Open" action for a produced file or folder.
+    /// Success notification for a produced file or folder, with buttons to open it.
     pub fn notify_saved(&mut self, text: impl Into<String>, path: PathBuf) {
-        // The name says enough; "Show" opens the folder.
+        // The name says enough; the buttons lead to the place.
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let text = text.into().replace(&path.display().to_string(), &name);
-        self.toasts.push(Toast { text, kind: ToastKind::Success, born: Instant::now(), until: Instant::now() + Duration::from_secs(7), action: Some(("Show".into(), path)) });
-        if self.toasts.len() > 4 {
+        self.push_toast(text, ToastKind::Success, ToastAction::Saved(path));
+    }
+
+    /// Tells that pages were deleted and offers to bring them back.
+    pub fn notify_deleted(&mut self, count: usize) {
+        let action = ToastAction::Undo(self.ws.undo_steps());
+        self.push_toast(format!("Deleted {count} page{}.", if count == 1 { "" } else { "s" }), ToastKind::Info, action);
+    }
+
+    fn push_toast(&mut self, text: String, kind: ToastKind, action: ToastAction) {
+        let total = match (&action, kind) {
+            (_, ToastKind::Error) => 10.0,
+            (ToastAction::None, _) => 4.5,
+            _ => 8.0,
+        };
+        self.toasts.retain(|t| t.text != text);
+        self.toast_count += 1;
+        self.toasts.push(Toast { id: self.toast_count, text, kind, action, born: Instant::now(), total, left: total, closing: false, rect: Rect::NOTHING });
+        if self.toasts.len() > 3 {
             self.toasts.remove(0);
         }
     }
@@ -701,7 +729,7 @@ impl App {
             self.modal = Some(Modal::ConfirmDelete(count));
         } else {
             let n = self.ws.delete_selected();
-            self.notify(format!("Deleted {n} page{}. Press Ctrl+Z to undo.", if n == 1 { "" } else { "s" }), ToastKind::Info);
+            self.notify_deleted(n);
         }
     }
 
@@ -740,70 +768,128 @@ impl App {
     }
 
     fn toasts(&mut self, ctx: &egui::Context) {
+        const MOVE: f32 = 0.24;
+        const GAP: f32 = 10.0;
+        const PAD: f32 = 14.0;
+        const BADGE: f32 = 32.0;
+        const CLOSE: f32 = 26.0;
         let now = Instant::now();
-        self.toasts.retain(|t| t.until > now);
+        let clock = std::mem::replace(&mut self.toast_clock, now);
+        // The time stands still while the pointer is on a notification.
+        let pointer = ctx.input(|i| i.pointer.latest_pos());
+        let held = pointer.is_some_and(|at| self.toasts.iter().any(|t| !t.closing && t.rect.contains(at)));
+        for toast in &mut self.toasts {
+            if held && !toast.closing {
+                toast.left = toast.left.max(1.5);
+            } else {
+                toast.left -= now.duration_since(clock.max(toast.born)).as_secs_f32();
+            }
+        }
+        self.toasts.retain(|t| t.left > 0.0);
         if self.toasts.is_empty() {
             return;
         }
         let p = pal();
-        let mut dismiss = None;
-        let mut reveal = None;
-        egui::Area::new(egui::Id::unique("toasts")).anchor(Align2::RIGHT_BOTTOM, vec2(-18.0, -18.0)).order(egui::Order::Tooltip).show(ctx, |ui| {
-            ui.set_max_width(380.0);
-            for (i, toast) in self.toasts.iter().enumerate() {
-                let (icon, color) = match toast.kind {
-                    ToastKind::Success => (Icon::Check, p.success),
-                    ToastKind::Error => (Icon::Alert, p.danger),
-                    ToastKind::Info => (Icon::Info, p.accent_text),
-                };
-                // Slides in from the edge, and out again shortly before it expires.
-                const MOVE: f32 = 0.24;
-                let age = now.duration_since(toast.born).as_secs_f32() / MOVE;
-                let left = toast.until.duration_since(now).as_secs_f32() / MOVE;
-                let k = if anim::enabled() { anim::ease_out(age.min(left)) } else { 1.0 };
-                if k < 1.0 {
-                    ctx.request_repaint();
-                } else {
-                    ctx.request_repaint_after(Duration::from_secs_f32(((left - 1.0) * MOVE).max(0.01)));
-                }
-                ui.scope(|ui| {
+        let screen = ctx.content_rect();
+        // Clear of the status line at the bottom of each view.
+        let (side, below) = match self.mode {
+            Mode::Workspace => (44.0, 80.0),
+            Mode::Edit | Mode::Photo => (18.0, 44.0),
+            _ => (28.0, 22.0),
+        };
+        let steps = self.ws.undo_steps();
+        let mut bottom = screen.bottom() - below;
+        let mut clicked = None;
+        let mut moving = false;
+        // The newest is at the bottom, older ones move up.
+        for (i, toast) in self.toasts.iter_mut().enumerate().rev() {
+            let (icon, color) = match toast.kind {
+                ToastKind::Success => (Icon::Check, p.success),
+                ToastKind::Error => (Icon::Alert, p.danger),
+                ToastKind::Info => (Icon::Info, p.accent_text),
+            };
+            let age = now.duration_since(toast.born).as_secs_f32();
+            let k = if anim::enabled() { anim::ease_out((age / MOVE).min(toast.left / MOVE).clamp(0.0, 1.0)) } else { 1.0 };
+            moving |= k < 1.0;
+            let buttons: &[(&str, Icon)] = match &toast.action {
+                ToastAction::Saved(path) if path.is_dir() => &[("Open folder", Icon::FolderOpen)],
+                ToastAction::Saved(_) => &[("Open", Icon::Eye), ("Show in folder", Icon::FolderOpen)],
+                ToastAction::Undo(at) if *at == steps => &[("Undo", Icon::Undo)],
+                _ => &[],
+            };
+            let sides = PAD + BADGE + 12.0 + 10.0 + CLOSE + 10.0;
+            let widest = 420.0f32.min(screen.width() - side * 2.0);
+            let area = egui::Area::new(egui::Id::unique("toast").with(toast.id)).order(egui::Order::Tooltip).constrain(false).fade_in(false).movable(false);
+            let galley = ctx.fonts_mut(|f| f.layout(toast.text.clone(), egui::FontId::proportional(13.5), p.text, (widest - sides).max(120.0)));
+            let row = if buttons.is_empty() { 0.0 } else { 40.0 };
+            let width = (galley.size().x + sides).clamp(300.0f32.min(widest), widest);
+            let height = galley.size().y.max(BADGE) + row + PAD * 2.0 - 4.0;
+            let card = Rect::from_min_size(pos2(screen.right() - side - width + 40.0 * (1.0 - k), bottom - height), vec2(width, height));
+            toast.rect = card;
+            bottom -= (height + GAP) * k;
+            area.fixed_pos(card.min).show(ctx, |ui| {
+                ui.set_clip_rect(screen);
                 ui.multiply_opacity(k);
-                Frame::new()
-                    .outer_margin(Margin { left: (46.0 * (1.0 - k)) as i8, right: -(46.0 * (1.0 - k)) as i8, ..Margin::ZERO })
-                    .fill(p.surface)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(CornerRadius::same(12))
-                    .shadow(egui::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(if p.dark { 120 } else { 40 }) })
-                    .inner_margin(Margin::symmetric(12, 10))
-                    .show(ui, |ui| {
-                        ui.set_width(356.0);
-                        ui.horizontal_top(|ui| {
-                            icons::icon(ui, icon, 18.0, color);
-                            // The buttons keep their room, however long the text is.
-                            let room = if toast.action.is_some() { 84.0 } else { 34.0 };
-                            let galley = ui.painter().layout(toast.text.clone(), egui::FontId::proportional(13.0), p.text, (ui.available_width() - room).max(80.0));
-                            ui.label(galley);
-                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                                if widgets::icon_button_sized(ui, Icon::Close, "", true, false, 20.0).clicked() {
-                                    dismiss = Some(i);
-                                }
-                                if let Some((label, path)) = &toast.action {
-                                    if ui.link(label.as_str()).clicked() {
-                                        reveal = Some(path.clone());
-                                    }
-                                }
-                            });
-                        });
-                    });
-                });
-                ui.add_space(6.0);
-            }
-        });
-        if let Some(toast) = dismiss.and_then(|i| self.toasts.get_mut(i)) {
-            toast.until = toast.until.min(now + Duration::from_millis(240));
+                ui.allocate_rect(card, Sense::hover());
+                let radius = CornerRadius::same(12);
+                let shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(if p.dark { 130 } else { 42 }) };
+                ui.painter().add(shadow.as_shape(card, radius));
+                let fill = if p.dark { theme::mix(p.surface, Color32::WHITE, 0.045) } else { p.surface };
+                ui.painter().rect_filled(card, radius, fill);
+                // The time left, as a line along the bottom that follows the round corners.
+                if anim::enabled() {
+                    let end = card.left() + card.width() * (toast.left / toast.total).clamp(0.0, 1.0);
+                    let line = Rect::from_min_max(pos2(card.left(), card.bottom() - 3.0), pos2(end, card.bottom()));
+                    ui.painter().with_clip_rect(line).rect_filled(card, radius, color.gamma_multiply(0.75));
+                }
+                ui.painter().rect_stroke(card, radius, Stroke::new(1.0, p.btn_border), StrokeKind::Inside);
+
+                let first = Rect::from_min_size(card.min + vec2(PAD, PAD - 2.0), vec2(card.width() - PAD * 2.0, galley.size().y.max(BADGE)));
+                let badge = Rect::from_min_size(first.min, egui::Vec2::splat(BADGE));
+                ui.painter().circle_filled(badge.center(), BADGE / 2.0, color.gamma_multiply(if p.dark { 0.18 } else { 0.12 }));
+                icons::paint(ui.painter(), Rect::from_center_size(badge.center(), egui::Vec2::splat(17.0)), icon, color);
+                let text = pos2(badge.right() + 12.0, first.center().y - galley.size().y / 2.0);
+                ui.painter().galley(text, galley.clone(), p.text);
+                let close = Rect::from_center_size(pos2(card.right() - 10.0 - CLOSE / 2.0, badge.center().y), egui::Vec2::splat(CLOSE));
+                let mut corner = ui.new_child(egui::UiBuilder::new().id_salt("close").max_rect(close));
+                if widgets::icon_button_sized(&mut corner, Icon::Close, "", true, false, CLOSE).clicked() {
+                    clicked = Some((i, None));
+                }
+                if !buttons.is_empty() {
+                    let line = Rect::from_min_max(pos2(text.x, first.bottom() + 8.0), pos2(card.right() - PAD, first.bottom() + 36.0));
+                    let mut line = ui.new_child(egui::UiBuilder::new().id_salt("buttons").max_rect(line).layout(Layout::left_to_right(Align::Center)));
+                    line.spacing_mut().interact_size.y = 28.0;
+                    line.spacing_mut().button_padding.x = 8.0;
+                    line.spacing_mut().item_spacing.x = 8.0;
+                    for (n, (label, icon)) in buttons.iter().enumerate() {
+                        if widgets::secondary(&mut line, *icon, label).clicked() {
+                            clicked = Some((i, Some(n)));
+                        }
+                    }
+                }
+            });
         }
-        if let Some(path) = reveal {
-            crate::util::reveal(&path);
+        if let Some((i, button)) = clicked {
+            let toast = &mut self.toasts[i];
+            toast.closing = true;
+            toast.left = toast.left.min(MOVE);
+            match (button, toast.action.clone()) {
+                (Some(0), ToastAction::Saved(path)) => crate::util::open_path(&path),
+                (Some(_), ToastAction::Saved(path)) => crate::util::reveal(&path),
+                (Some(_), ToastAction::Undo(_)) => {
+                    self.ws.undo();
+                }
+                _ => {}
+            }
+            moving = true;
+        }
+        if moving {
+            ctx.request_repaint();
+        } else if anim::enabled() && !held {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        } else {
+            let next = self.toasts.iter().map(|t| t.left).fold(10.0, f32::min);
+            ctx.request_repaint_after(Duration::from_secs_f32(next.clamp(0.02, 0.5)));
         }
     }
 

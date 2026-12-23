@@ -257,6 +257,7 @@ fn dialog<R>(ctx: &egui::Context, id: &str, eyebrow: &str, title: &str, width: f
         let key = modal_id.with("content");
         let wanted: f32 = ctx.data(|d| d.get_temp(key)).unwrap_or(0.0);
         ui.spacing_mut().scroll.fade.strength = 0.0;
+        theme::bar_in_margin(ui, 15.0);
         let out = ScrollArea::vertical().max_height(max_h).min_scrolled_height(wanted.min(max_h)).auto_shrink([false, true]).show(ui, add);
         if (out.content_size.y - wanted).abs() > 0.5 {
             ctx.data_mut(|d| d.insert_temp(key, out.content_size.y));
@@ -1776,6 +1777,7 @@ fn ocr_dialog(ctx: &egui::Context, app: &mut App, s: &mut OcrState) -> bool {
             let ui = &mut cols[1];
             widgets::section_label(ui, "Recognized text");
             // Long results scroll inside the box so Copy and Save stay in view.
+            theme::bar_inside(ui);
             ScrollArea::vertical().id_salt("ocr-text").max_height(300.0).show(ui, |ui| {
                 ui.add(egui::TextEdit::multiline(&mut s.text).desired_rows(16).desired_width(ui.available_width()).hint_text("The text appears here after recognition. You can edit it before copying."));
             });
@@ -1986,6 +1988,7 @@ fn preview_dialog(ctx: &egui::Context, app: &mut App, s: &mut PreviewState) -> b
                     }
                 });
             });
+            theme::bar_in_margin(ui, -2.0);
             ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                 if let Some((_, _, texture)) = &s.texture {
                     let avail = ui.available_size();
@@ -2090,7 +2093,7 @@ fn confirm_delete(ctx: &egui::Context, app: &mut App, count: usize) -> bool {
     }
     if delete {
         let n = app.ws.delete_selected();
-        app.notify(format!("Deleted {n} page{}. Press Ctrl+Z to undo.", if n == 1 { "" } else { "s" }), ToastKind::Info);
+        app.notify_deleted(n);
         return false;
     }
     !(close || cancel)
@@ -2415,6 +2418,7 @@ fn update_dialog(ctx: &egui::Context, app: &mut App) -> bool {
             ui.add_space(8.0);
             widgets::section_label(ui, "What's new");
             Frame::new().fill(p.surface2).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(10)).show(ui, |ui| {
+                theme::bar_inside(ui);
                 ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                     ui.label(RichText::new(ready.notes.trim()).size(12.5));
                 });

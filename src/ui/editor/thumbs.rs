@@ -70,8 +70,9 @@ impl Editor {
         let ctx = ui.ctx().clone();
         let mut drop_at = None;
         ui.spacing_mut().scroll.fade.strength = 0.0;
+        theme::bar_in_margin(ui, -5.0);
         ScrollArea::vertical().auto_shrink([false, false]).id_salt("editor-thumb-list").show_viewport(ui, |ui, viewport| {
-            let width = ui.available_width() - 14.0;
+            let width = ui.available_width() - 20.0;
             let height = |page: &super::PageData| (width * page.h / page.w.max(1.0)).min(width * 1.6) + LABEL;
             let held: Vec<u64> = self.thumbs.drag.as_ref().map(|d| d.uids.clone()).unwrap_or_default();
             // Resting places, with a gap opened where held pages would land.

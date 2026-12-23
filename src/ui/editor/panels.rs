@@ -558,7 +558,7 @@ fn font_menu(ui: &mut Ui, font: Option<FontChoice>, original: &str, pick: &mut d
                 let mut budget = 3;
                 for i in rows {
                     let choice = found[i];
-                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, ROW), Sense::click());
+                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                     let on = font == Some(choice);
                     if on || response.hovered() {
                         ui.painter().rect_filled(rect, CornerRadius::same(7), if on { p.accent_soft } else { p.surface2 });

@@ -189,6 +189,10 @@ impl Workspace {
         self.sources.iter().find(|s| s.id == id)
     }
 
+    pub fn undo_steps(&self) -> usize {
+        self.undo.len()
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

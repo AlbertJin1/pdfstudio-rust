@@ -143,6 +143,7 @@ fn page_header(ui: &mut Ui, eyebrow: &str, title: &str, subtitle: &str, actions:
 
 /// A scrolling page: content is inset so the scroll bar never touches it.
 fn scroll_page(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    theme::bar_in_margin(ui, 10.0);
     ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         Frame::new().inner_margin(Margin { left: 0, right: 12, top: 2, bottom: 12 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -637,6 +638,7 @@ fn page_grid(app: &mut App, ui: &mut Ui) {
         let open: std::collections::HashSet<u64> = app.ws.pages.iter().map(|pg| pg.id).collect();
         app.cards.retain(|id, _| open.contains(id));
     }
+    theme::bar_in_margin(ui, -4.0);
     ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         let gap = 16.0;
         let avail = ui.available_width() - gap * 2.0;
@@ -1195,7 +1197,10 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             }
         });
         ui.add_space(16.0);
+        theme::bar_in_margin(ui, 10.0);
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // Ends where the content of the other pages does.
+            ui.set_max_width(ui.available_width() - 12.0);
             ui.vertical(|ui| {
                 widgets::card(ui, |ui| {
                     ui.set_width(ui.available_width().min(760.0));

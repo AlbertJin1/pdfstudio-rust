@@ -211,7 +211,17 @@ impl Editor {
             area = area.scroll_offset(offset.max(Vec2::ZERO).min((total - avail).max(Vec2::ZERO)));
         }
         ui.spacing_mut().scroll.fade.strength = 0.0;
+        theme::bar_in_margin(ui, -3.0);
+        // The bars lie over pages of any colour, so they are a grey that shows on all of them.
+        let style = ui.style().clone();
+        let widgets = &mut ui.visuals_mut().widgets;
+        for part in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
+            part.fg_stroke.color = Color32::from_gray(125);
+        }
+        let scroll = &mut ui.spacing_mut().scroll;
+        (scroll.dormant_handle_opacity, scroll.active_handle_opacity, scroll.interact_handle_opacity) = (0.6, 0.75, 1.0);
         let output = area.show_viewport(ui, |ui, viewport| {
+            ui.set_style(style);
             let (content, _) = ui.allocate_exact_size(total, Sense::hover());
             let origins: Vec<Pos2> = places.iter().map(|p| (content.min + *p).round_to_pixels(ctx.pixels_per_point())).collect();
             let window = ui.clip_rect();

@@ -375,6 +375,8 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let rect = ui.max_rect();
         egui::Panel::bottom("sidebar-footer").show_separator_line(false).frame(Frame::new().inner_margin(Margin { left: 12, right: 13, top: 10, bottom: 10 })).show(ui, |ui| footer(app, ui, collapsed));
         egui::CentralPanel::default().frame(Frame::new().inner_margin(Margin { left: 13, right: 13, top: 14, bottom: 0 })).show(ui, |ui| {
+            // Ends just before the grip of the sidebar's edge.
+            theme::bar_in_margin(ui, 8.0);
             egui::ScrollArea::vertical().id_salt("sidebar-scroll").auto_shrink([false, false]).show(ui, |ui| {
                 // Keep the active-item marker (drawn left of the item) inside the clip rectangle.
                 ui.set_clip_rect(ui.clip_rect().expand2(vec2(13.0, 0.0)));
