@@ -23,6 +23,12 @@ fn main() {
         println!("cargo:rustc-cfg=embedded_pdfium");
         println!("cargo:rustc-env=PDFSTUDIO_PDFIUM_PATH={}", lib.display());
         println!("cargo:rustc-env=PDFSTUDIO_PDFIUM_NAME={file}");
+        // Hashed here so the app does not have to hash the engine every time it starts.
+        let digest = {
+            use sha2::Digest;
+            hex::encode(sha2::Sha256::digest(std::fs::read(&lib).expect("PDFium library")))
+        };
+        println!("cargo:rustc-env=PDFSTUDIO_PDFIUM_SHA={}", &digest[..16]);
     }
 
     if target_os == "windows" {

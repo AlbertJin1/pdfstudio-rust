@@ -2,13 +2,15 @@
 //! change text and style) directly in the content stream, and writes newly added items as native PDF objects.
 //! All coordinates in this module are *display* points: origin top-left of the page as shown, y down.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use pdfium_render::prelude::*;
 
+pub use super::blocks::{self, ExistingKind, ExistingObject, FontSrc, PageObjects, Piece, Rich, Style, TextAlign, TextBlock, TextChange};
+use super::blocks::BlockLine;
 use super::geometry::{PageFrame, is_win_ansi};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
@@ -17,14 +19,24 @@ pub enum FontChoice {
     Sans,
     Serif,
     Mono,
+    /// A font installed on this computer: index into [`crate::fonts::system_fonts`].
+    System(u16),
 }
 
 impl FontChoice {
+    /// Every font that can be used on this computer, by name.
+    pub fn all() -> Vec<FontChoice> {
+        let mut fonts = vec![FontChoice::Sans, FontChoice::Serif, FontChoice::Mono];
+        fonts.extend((0..crate::fonts::system_fonts().len() as u16).map(FontChoice::System));
+        fonts.sort_by_key(|f| f.label().to_lowercase());
+        fonts
+    }
     pub fn label(self) -> &'static str {
         match self {
-            FontChoice::Sans => "Helvetica / Arial",
+            FontChoice::Sans => "Arial / Helvetica",
             FontChoice::Serif => "Times New Roman",
             FontChoice::Mono => "Courier",
+            FontChoice::System(i) => &crate::fonts::system_fonts()[i as usize].name,
         }
     }
 }
@@ -118,6 +130,9 @@ pub struct Item {
     pub image: Option<Arc<EmbeddedImage>>,
     /// Text items: wrap to the box width (set when the box was drawn or resized); otherwise one line per paragraph.
     pub wrap: bool,
+    pub align: TextAlign,
+    /// Distance between lines, in font sizes.
+    pub leading: f32,
 }
 
 impl PartialEq for Item {
@@ -133,6 +148,8 @@ impl PartialEq for Item {
             && self.text == o.text
             && self.points == o.points
             && self.wrap == o.wrap
+            && self.align == o.align
+            && self.leading == o.leading
             && match (&self.image, &o.image) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => true,
@@ -162,6 +179,8 @@ impl Item {
             points: Vec::new(),
             image: None,
             wrap: false,
+            align: TextAlign::Left,
+            leading: LINE_HEIGHT,
         }
     }
 
@@ -206,14 +225,51 @@ impl Item {
         self.h = (max_y - min_y).max(1.0);
     }
 
-    /// Lines of a text item after word wrapping to its box width (0 = no wrapping).
-    pub fn lines(&self) -> Vec<String> {
-        let width = match self.kind {
-            ItemKind::Text if self.wrap => self.w,
-            ItemKind::Text => 0.0,
-            _ => (self.w - 12.0).max(10.0),
+    /// The item's text as a paragraph, so new and existing text are laid out by the same code.
+    pub fn block(&self) -> TextBlock {
+        let (font, bold, italic) = self.face();
+        let style = Style { font: FontSrc::Choice(font), size: self.size, color: self.color, alpha: 255, bold, italic, stretch: 1.0 };
+        let mut rich = Rich::from_chars(self.text.chars().map(|c| (c, style)));
+        if rich.spans.is_empty() {
+            rich.spans.push((0, style));
+        }
+        let (pad, width) = match self.kind {
+            ItemKind::Text => (0.0, self.wrap.then_some(self.w)),
+            _ => (6.0, Some((self.w - 12.0).max(10.0))),
         };
-        wrap_text(&self.text, self.font, self.bold, self.italic, self.size, width)
+        let align = if self.kind == ItemKind::Stamp { TextAlign::Center } else { self.align };
+        let top = match self.kind {
+            ItemKind::Text => self.y,
+            ItemKind::Stamp => {
+                let change = TextChange { rich: rich.clone(), align, leading: self.leading, width };
+                let empty = TextBlock { rich: rich.clone(), lines: Vec::new(), origin: [0.0; 2], angle: 0.0, align, leading: self.leading, width, indent: 0.0, advances: Vec::new() };
+                let lines = blocks::layout(&PageObjects::default(), &empty, &change).len();
+                self.y + (self.h - lines as f32 * self.size * self.leading) / 2.0
+            }
+            _ => self.y + 5.0,
+        };
+        // Lines of a box that does not wrap are aligned within the box.
+        let frame = BlockLine { start: usize::MAX, end: usize::MAX, x: 0.0, base: 0.0, width: self.w, objects: Vec::new() };
+        TextBlock { rich, lines: vec![frame], origin: [self.x + pad, top + self.size * 0.88], angle: 0.0, align, leading: self.leading, width, indent: 0.0, advances: Vec::new() }
+    }
+
+    /// Font, bold and italic the item is written with.
+    pub fn face(&self) -> (FontChoice, bool, bool) {
+        match self.kind {
+            ItemKind::Stamp => (FontChoice::Sans, true, false),
+            ItemKind::Note => (FontChoice::Sans, false, false),
+            _ => (self.font, self.bold, self.italic),
+        }
+    }
+
+    /// Laid-out lines: text, x position and baseline in display points.
+    pub fn lines(&self) -> Vec<(String, f32, f32)> {
+        let block = self.block();
+        let chars: Vec<char> = block.rich.text.chars().collect();
+        blocks::layout(&PageObjects::default(), &block, &block.change())
+            .iter()
+            .map(|l| (chars[l.start..l.end].iter().collect(), block.origin[0] + l.x, block.origin[1] + l.base))
+            .collect()
     }
 
     /// For text items: grow the box to fit the text.
@@ -222,148 +278,164 @@ impl Item {
             return;
         }
         let lines = self.lines();
-        let widest = lines.iter().map(|l| measure(l, self.font, self.bold, self.italic, self.size)).fold(0.0f32, f32::max);
+        let widest = lines.iter().map(|l| measure(&l.0, self.font, self.bold, self.italic, self.size)).fold(0.0f32, f32::max);
         self.w = if self.wrap { self.w.max(self.size) } else { (widest + 2.0).max(self.size) };
-        self.h = (lines.len().max(1) as f32 * self.size * LINE_HEIGHT).max(self.size * LINE_HEIGHT);
+        self.h = lines.len().max(1) as f32 * self.size * self.leading;
     }
 }
 
 pub const LINE_HEIGHT: f32 = 1.2;
 
-pub fn measure(text: &str, font: FontChoice, bold: bool, italic: bool, size: f32) -> f32 {
+fn metrics(font: FontChoice, bold: bool, italic: bool) -> &'static ab_glyph::FontRef<'static> {
     match font {
-        FontChoice::Mono => text.chars().count() as f32 * size * 0.6,
-        FontChoice::Serif => crate::fonts::measure(crate::fonts::font_ref(true, bold, italic), text, size),
-        FontChoice::Sans => crate::fonts::measure(crate::fonts::font_ref(false, bold, italic), text, size),
+        FontChoice::Serif => crate::fonts::font_ref(true, bold, italic),
+        FontChoice::System(i) => crate::fonts::system_ref(i, bold, italic).unwrap_or_else(|| crate::fonts::font_ref(false, bold, italic)),
+        _ => crate::fonts::font_ref(false, bold, italic),
     }
 }
 
-/// Greedy word wrap shared by the editor display and the PDF writer, so both break lines identically.
-pub fn wrap_text(text: &str, font: FontChoice, bold: bool, italic: bool, size: f32, width: f32) -> Vec<String> {
-    let mut out = Vec::new();
-    for paragraph in text.split('\n') {
-        if width <= 0.0 || measure(paragraph, font, bold, italic, size) <= width {
-            out.push(paragraph.to_string());
-            continue;
-        }
-        let mut line = String::new();
-        for word in paragraph.split(' ') {
-            let candidate = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-            if measure(&candidate, font, bold, italic, size) <= width || line.is_empty() {
-                line = candidate;
-            } else {
-                out.push(std::mem::take(&mut line));
-                line = word.to_string();
-            }
-        }
-        out.push(line);
+/// Width of one character as written to the PDF (which has no kerning).
+pub fn char_width(ch: char, font: FontChoice, bold: bool, italic: bool, size: f32) -> f32 {
+    use ab_glyph::Font;
+    if font == FontChoice::Mono {
+        return size * 0.6;
     }
-    if out.is_empty() {
-        out.push(String::new());
+    let font = metrics(writer_for(ch, font, bold, italic), bold, italic);
+    font.h_advance_unscaled(font.glyph_id(ch)) / font.units_per_em().unwrap_or(2048.0) * size
+}
+
+/// The font that really writes a character: the bundled one stands in for what an installed font lacks.
+pub fn writer_for(ch: char, font: FontChoice, bold: bool, italic: bool) -> FontChoice {
+    match font {
+        FontChoice::System(i) if crate::fonts::pdf_face(i, bold, italic).is_none_or(|f| f.letter(ch).is_none()) => FontChoice::Sans,
+        _ => font,
+    }
+}
+
+pub fn measure(text: &str, font: FontChoice, bold: bool, italic: bool, size: f32) -> f32 {
+    text.chars().map(|c| char_width(c, font, bold, italic, size)).sum()
+}
+
+/// Splits text into parts the chosen font can write and parts that need the bundled one (like ₱ in Georgia).
+fn writable(text: &str, font: FontChoice, bold: bool, italic: bool) -> Vec<(FontChoice, String)> {
+    let face = match font {
+        FontChoice::System(i) => crate::fonts::pdf_face(i, bold, italic),
+        _ => None,
+    };
+    let Some(face) = face else { return vec![(font, text.to_string())] };
+    let mut out: Vec<(FontChoice, String)> = Vec::new();
+    for ch in text.chars() {
+        let (choice, ch) = face.letter(ch).map(|c| (font, c)).unwrap_or((FontChoice::Sans, ch));
+        match out.last_mut() {
+            Some(part) if part.0 == choice => part.1.push(ch),
+            _ => out.push((choice, ch.to_string())),
+        }
     }
     out
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum ExistingKind {
-    Text { text: String, size: f32, font_name: String, bold: bool, italic: bool, serif: bool, mono: bool, color: [u8; 3] },
-    Image { width: u32, height: u32 },
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ExistingObject {
-    pub index: usize,
-    pub kind: ExistingKind,
+/// Where an existing image or shape goes: turned and flipped within its box, then fitted to `rect`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
     pub rect: [f32; 4],
+    /// Clockwise quarter turns.
+    pub turns: u8,
+    pub flip_h: bool,
+    pub flip_v: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct TextChange {
-    pub text: String,
-    pub size: f32,
-    pub color: [u8; 3],
-    pub bold: bool,
-    pub italic: bool,
-}
-
-/// An edit to an object that already exists in the PDF.
-#[derive(Clone, Debug, PartialEq)]
+/// An edit to something that already exists in the PDF.
+#[derive(Clone, Debug)]
 pub struct ObjEdit {
     pub index: usize,
     pub dx: f32,
     pub dy: f32,
-    /// Scale for images (1.0 = unchanged), anchored at the top-left corner.
-    pub scale: f32,
     pub deleted: bool,
     pub text: Option<TextChange>,
+    pub place: Option<Placement>,
+    pub image: Option<Arc<EmbeddedImage>>,
+    /// 1 = in front of everything else on the page, -1 = behind it.
+    pub order: i8,
+}
+
+impl PartialEq for ObjEdit {
+    fn eq(&self, o: &Self) -> bool {
+        let same_image = match (&self.image, &o.image) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        same_image && (self.index, self.dx, self.dy, self.deleted, self.order, self.place) == (o.index, o.dx, o.dy, o.deleted, o.order, o.place) && self.text == o.text
+    }
 }
 
 impl ObjEdit {
     pub fn new(index: usize) -> Self {
-        ObjEdit { index, dx: 0.0, dy: 0.0, scale: 1.0, deleted: false, text: None }
+        ObjEdit { index, dx: 0.0, dy: 0.0, deleted: false, text: None, place: None, image: None, order: 0 }
     }
     pub fn is_noop(&self) -> bool {
-        !self.deleted && self.text.is_none() && self.dx.abs() < 0.01 && self.dy.abs() < 0.01 && (self.scale - 1.0).abs() < 0.001
+        !self.deleted && self.text.is_none() && self.place.is_none() && self.image.is_none() && self.order == 0 && self.dx.abs() < 0.01 && self.dy.abs() < 0.01
     }
 }
 
-fn clean_font(name: &str) -> String {
-    name.split('+').next_back().unwrap_or(name).to_string()
+/// Where an existing object is after an edit.
+pub fn edited_rect(page: &PageObjects, object: &ExistingObject, edit: Option<&ObjEdit>) -> [f32; 4] {
+    let Some(edit) = edit else { return object.rect };
+    let mut rect = match (&object.kind, &edit.text, &edit.place) {
+        (ExistingKind::Text(block), Some(change), _) => blocks::bounds(page, block, Some(change)),
+        (_, _, Some(place)) => place.rect,
+        _ => object.rect,
+    };
+    rect[0] += edit.dx;
+    rect[1] += edit.dy;
+    rect
 }
 
-/// Lists selectable text and image objects on a page (top-level and inside forms are not mixed: only
-/// top-level objects can be edited in place).
-pub fn extract_objects(page: &PdfPage) -> Vec<ExistingObject> {
-    let frame = PageFrame::of(page);
-    let mut out = Vec::new();
-    for (index, object) in page.objects().iter().enumerate() {
-        let Ok(bounds) = object.bounds() else { continue };
-        let rect = frame.rect_to_display(&bounds.to_rect());
-        if rect[2] <= 0.0 || rect[3] <= 0.0 {
-            continue;
-        }
-        match &object {
-            PdfPageObject::Text(text) => {
-                let content = text.text();
-                if content.trim().is_empty() {
-                    continue;
-                }
-                let font = text.font();
-                let name = clean_font(&font.name());
-                let lower = name.to_lowercase();
-                let bold = lower.contains("bold")
-                    || lower.contains("black")
-                    || lower.contains("heavy")
-                    || font.weight().map(|w| matches!(w, PdfFontWeight::Weight600 | PdfFontWeight::Weight700Bold | PdfFontWeight::Weight800 | PdfFontWeight::Weight900)).unwrap_or(false);
-                let italic = lower.contains("italic") || lower.contains("oblique") || font.is_italic();
-                let mono = font.is_fixed_pitch() || lower.contains("courier") || lower.contains("mono");
-                let serif = !mono
-                    && (font.is_serif()
-                        || lower.contains("times")
-                        || lower.contains("serif") && !lower.contains("sans")
-                        || lower.contains("georgia")
-                        || lower.contains("cambria")
-                        || lower.contains("garamond"));
-                let color = object.fill_color().map(|c| [c.red(), c.green(), c.blue()]).unwrap_or([0, 0, 0]);
-                out.push(ExistingObject { index, kind: ExistingKind::Text { text: content, size: text.scaled_font_size().value, font_name: name, bold, italic, serif, mono, color }, rect });
-            }
-            PdfPageObject::Image(image) => {
-                let (w, h) = (image.width().unwrap_or(0) as u32, image.height().unwrap_or(0) as u32);
-                out.push(ExistingObject { index, kind: ExistingKind::Image { width: w, height: h }, rect });
-            }
-            _ => {}
-        }
+/// The picture of an existing image as it is shown on the page.
+pub fn extract_image(bytes: &[u8], password: Option<&str>, page: usize, index: usize) -> Result<image::DynamicImage> {
+    let doc = crate::engine::load(bytes, password)?;
+    let page = doc.pages().get(page as PdfPageIndex).map_err(|e| anyhow!("{e:?}"))?;
+    let object = page.objects().get(index).map_err(|e| anyhow!("{e:?}"))?;
+    let image = object.as_image_object().ok_or_else(|| anyhow!("This is not an image."))?;
+    // The raw pixels keep full resolution; the processed form is only needed for a transparency mask.
+    let raw = image.get_raw_image();
+    let processed = match &raw {
+        Ok(raw) => image.get_processed_image_with_size(&doc, raw.width() as Pixels, raw.height() as Pixels),
+        Err(_) => image.get_processed_image(&doc),
+    };
+    match (raw, processed) {
+        (Ok(raw), Ok(processed)) if !has_transparency(&processed) => Ok(raw),
+        (_, Ok(processed)) => Ok(processed),
+        (Ok(raw), _) => Ok(raw),
+        (Err(e), _) => Err(anyhow!("The image could not be read: {e:?}")),
     }
-    out
 }
+
+fn has_transparency(image: &image::DynamicImage) -> bool {
+    image.color().has_alpha() && image.to_rgba8().pixels().any(|p| p[3] < 250)
+}
+
+type FontKey = (FontChoice, bool, bool, bool);
 
 struct FontCache {
-    tokens: HashMap<(FontChoice, bool, bool, bool), PdfFontToken>,
+    tokens: HashMap<FontKey, PdfFontToken>,
 }
 
 impl FontCache {
     /// Standard-14 fonts for WinAnsi text (no embedding needed), bundled TrueType otherwise.
     fn token(&mut self, doc: &mut PdfDocument, font: FontChoice, bold: bool, italic: bool, text: &str) -> Result<PdfFontToken> {
+        if let FontChoice::System(i) = font
+            && let Some(face) = crate::fonts::pdf_face(i, bold, italic)
+        {
+            let key = (font, bold, italic, true);
+            if let Some(token) = self.tokens.get(&key) {
+                return Ok(*token);
+            }
+            let token = doc.fonts_mut().load_true_type_from_bytes(&face.bytes, true).map_err(|e| anyhow!("{}: {e:?}", font.label()))?;
+            self.tokens.insert(key, token);
+            return Ok(token);
+        }
+        let font = if matches!(font, FontChoice::System(_)) { FontChoice::Sans } else { font };
         let unicode = !is_win_ansi(text);
         let key = (font, bold, italic, unicode);
         if let Some(token) = self.tokens.get(&key) {
@@ -372,10 +444,10 @@ impl FontCache {
         let fonts = doc.fonts_mut();
         let token = if !unicode {
             match (font, bold, italic) {
-                (FontChoice::Sans, false, false) => fonts.helvetica(),
-                (FontChoice::Sans, true, false) => fonts.helvetica_bold(),
-                (FontChoice::Sans, false, true) => fonts.helvetica_oblique(),
-                (FontChoice::Sans, true, true) => fonts.helvetica_bold_oblique(),
+                (FontChoice::Sans | FontChoice::System(_), false, false) => fonts.helvetica(),
+                (FontChoice::Sans | FontChoice::System(_), true, false) => fonts.helvetica_bold(),
+                (FontChoice::Sans | FontChoice::System(_), false, true) => fonts.helvetica_oblique(),
+                (FontChoice::Sans | FontChoice::System(_), true, true) => fonts.helvetica_bold_oblique(),
                 (FontChoice::Serif, false, false) => fonts.times_roman(),
                 (FontChoice::Serif, true, false) => fonts.times_bold(),
                 (FontChoice::Serif, false, true) => fonts.times_italic(),
@@ -398,9 +470,54 @@ fn color(rgb: [u8; 3], opacity: f32) -> PdfColor {
     PdfColor::new(rgb[0], rgb[1], rgb[2], (opacity.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
-/// Applies edits of existing objects on one page. Deletions are applied last, highest index first, so
-/// object indexes stay valid throughout.
-pub fn apply_edits(doc: &mut PdfDocument<'static>, page_index: usize, edits: &[ObjEdit], fonts_cache: &mut HashMap<(FontChoice, bool, bool, bool), PdfFontToken>) -> Result<()> {
+type Affine = PdfMatrix;
+
+/// PDF matrix for a mapping given in display coordinates.
+fn user_matrix(frame: &PageFrame, map: impl Fn(f32, f32) -> (f32, f32)) -> Affine {
+    let through = |x: f32, y: f32| {
+        let (dx, dy) = frame.to_display(x, y);
+        let (mx, my) = map(dx, dy);
+        frame.to_user(mx, my)
+    };
+    // Sampled over the page rather than one point apart, which keeps rounding errors small.
+    const STEP: f32 = 1000.0;
+    let (o, x, y) = (through(0.0, 0.0), through(STEP, 0.0), through(0.0, STEP));
+    PdfMatrix::new((x.0 - o.0) / STEP, (x.1 - o.1) / STEP, (y.0 - o.0) / STEP, (y.1 - o.1) / STEP, o.0, o.1)
+}
+
+fn placed(from: [f32; 4], to: &Placement, x: f32, y: f32) -> (f32, f32) {
+    let (mut u, mut v) = ((x - from[0]) / from[2].max(0.01), (y - from[1]) / from[3].max(0.01));
+    if to.flip_h {
+        u = 1.0 - u;
+    }
+    if to.flip_v {
+        v = 1.0 - v;
+    }
+    for _ in 0..to.turns % 4 {
+        (u, v) = (1.0 - v, u);
+    }
+    (to.rect[0] + u * to.rect[2], to.rect[1] + v * to.rect[3])
+}
+
+fn image_object(doc: &PdfDocument<'static>, image: &EmbeddedImage) -> Result<PdfPageImageObject<'static>> {
+    if image.jpeg {
+        PdfPageImageObject::new_from_jpeg_reader(doc, Cursor::new(image.bytes.clone())).map_err(|e| anyhow!("{e:?}"))
+    } else {
+        let decoded = image::load_from_memory(&image.bytes).map_err(|e| anyhow!("{e}"))?;
+        PdfPageImageObject::new(doc, &decoded).map_err(|e| anyhow!("{e:?}"))
+    }
+}
+
+#[derive(Default)]
+struct Slot {
+    remove: bool,
+    order: i8,
+    inserts: Vec<PdfPageObject<'static>>,
+}
+
+/// Applies edits of existing content on one page. Changes to the object list are made last, from the highest
+/// index down, so object indexes stay valid throughout and new objects take the place of the ones they replace.
+pub fn apply_edits(doc: &mut PdfDocument<'static>, page_index: usize, edits: &[ObjEdit], fonts_cache: &mut HashMap<FontKey, PdfFontToken>) -> Result<()> {
     if edits.iter().all(|e| e.is_noop()) {
         return Ok(());
     }
@@ -408,91 +525,162 @@ pub fn apply_edits(doc: &mut PdfDocument<'static>, page_index: usize, edits: &[O
     let mut page = doc.pages().get(page_index as PdfPageIndex).map_err(|e| anyhow!("{e:?}"))?;
     page.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
     let frame = PageFrame::of(&page);
-    let mut to_remove: Vec<usize> = Vec::new();
-    let mut replacements: Vec<(usize, String, FontChoice, bool, bool, f32, PdfMatrix, [u8; 3])> = Vec::new();
-    for edit in edits {
+    let mut content = blocks::extract(&page);
+    let own = if edits.iter().any(|e| e.text.is_some() && !e.deleted) { super::ownfont::learn(doc, &mut page, &mut content, false)? } else { Vec::new() };
+    let mut slots: BTreeMap<usize, Slot> = BTreeMap::new();
+
+    // Lay out every changed paragraph first.
+    struct Rewrite<'a> {
+        block: &'a TextBlock,
+        edit: &'a ObjEdit,
+        at: usize,
+        pieces: Vec<(Vec<Piece>, f32)>,
+    }
+    let mut rewrites: Vec<Rewrite> = Vec::new();
+    let shift = |page: &PdfPage, indexes: &[usize], dx: f32, dy: f32| -> Result<()> {
+        if dx.abs() < 0.001 && dy.abs() < 0.001 {
+            return Ok(());
+        }
+        let matrix = user_matrix(&frame, |x, y| (x + dx, y + dy));
+        for index in indexes {
+            let mut object = page.objects().get(*index).map_err(|e| anyhow!("{e:?}"))?;
+            object.apply_matrix(matrix).map_err(|e| anyhow!("{e:?}"))?;
+        }
+        Ok(())
+    };
+    for edit in edits.iter().filter(|e| !e.is_noop()) {
+        let Some(object) = content.get(edit.index) else { continue };
+        for index in &object.objects {
+            let slot = slots.entry(*index).or_default();
+            slot.remove = edit.deleted;
+            slot.order = edit.order;
+        }
         if edit.deleted {
-            to_remove.push(edit.index);
             continue;
         }
-        let Ok(mut object) = page.objects().get(edit.index) else { continue };
-        if edit.dx.abs() > 0.001 || edit.dy.abs() > 0.001 {
-            let (x0, y0) = frame.to_user(0.0, 0.0);
-            let (x1, y1) = frame.to_user(edit.dx, edit.dy);
-            object.translate(PdfPoints::new(x1 - x0), PdfPoints::new(y1 - y0)).map_err(|e| anyhow!("{e:?}"))?;
-        }
-        if (edit.scale - 1.0).abs() > 0.001 {
-            if let Ok(bounds) = object.bounds() {
-                // Scale around the display top-left corner of the object.
-                let r = frame.rect_to_display(&bounds.to_rect());
-                let (ax, ay) = frame.to_user(r[0], r[1]);
-                let s = edit.scale;
-                // Concatenated after the current matrix: scale about (ax, ay).
-                object.apply_matrix(PdfMatrix::new(s, 0.0, 0.0, s, ax * (1.0 - s), ay * (1.0 - s))).map_err(|e| anyhow!("{e:?}"))?;
-            }
-        }
-        if let Some(change) = &edit.text {
-            let Some(text_object) = object.as_text_object_mut() else { continue };
-            let original = text_object.text();
-            let font = text_object.font();
-            let name = clean_font(&font.name()).to_lowercase();
-            let was_bold = name.contains("bold")
-                || font.weight().map(|w| matches!(w, PdfFontWeight::Weight600 | PdfFontWeight::Weight700Bold | PdfFontWeight::Weight800 | PdfFontWeight::Weight900)).unwrap_or(false);
-            let was_italic = name.contains("italic") || name.contains("oblique") || font.is_italic();
-            let choice = if font.is_fixed_pitch() || name.contains("courier") || name.contains("mono") {
-                FontChoice::Mono
-            } else if font.is_serif() || name.contains("times") || name.contains("georgia") || name.contains("cambria") || name.contains("garamond") {
-                FontChoice::Serif
-            } else {
-                FontChoice::Sans
-            };
-            drop(font);
-            let scaled = text_object.scaled_font_size().value.max(0.1);
-            let unscaled = text_object.unscaled_font_size().value.max(0.1);
-            let ratio = scaled / unscaled;
-            let style_same = change.bold == was_bold && change.italic == was_italic;
-            // Keep the document's own font when every character already exists in this object (so its
-            // embedded subset has the glyphs) and the style did not change; verify by reading it back.
-            let mut in_place = false;
-            if style_same && change.text.chars().all(|c| c == ' ' || original.contains(c)) {
-                if text_object.set_text(&change.text).is_ok() && text_object.text() == change.text {
-                    in_place = true;
-                    if (change.size - scaled).abs() > 0.05 {
-                        let _ = text_object.set_unscaled_font_size(PdfPoints::new(change.size / ratio));
+        match &object.kind {
+            ExistingKind::Text(block) => {
+                let Some(change) = &edit.text else {
+                    shift(&page, &object.objects, edit.dx, edit.dy)?;
+                    continue;
+                };
+                let lines = blocks::layout(&content, block, change);
+                let chars = change.rich.chars();
+                let advances = blocks::advances(&content, block, change);
+                let mut kept = vec![false; block.lines.len()];
+                let mut fresh = Vec::new();
+                for line in &lines {
+                    if let Some(k) = line.keep.filter(|k| !kept[*k]) {
+                        kept[k] = true;
+                        let (from, to) = (block.place(block.lines[k].x, block.lines[k].base), block.place(line.x, line.base));
+                        shift(&page, &block.lines[k].objects, to[0] - from[0] + edit.dx, to[1] - from[1] + edit.dy)?;
+                    } else {
+                        fresh.push((blocks::pieces(&content, block, &chars, &advances, line), line.base));
                     }
-                    let _ = object.set_fill_color(color(change.color, 1.0));
+                }
+                let gone: Vec<usize> = block.lines.iter().zip(&kept).filter(|(_, k)| !**k).flat_map(|(l, _)| l.objects.iter().copied()).collect();
+                for index in &gone {
+                    slots.entry(*index).or_default().remove = true;
+                }
+                rewrites.push(Rewrite { block, edit, at: gone.iter().copied().min().unwrap_or(object.index), pieces: fresh });
+            }
+            ExistingKind::Image { .. } | ExistingKind::Shape => {
+                let place = edit.place.unwrap_or(Placement { rect: object.rect, turns: 0, flip_h: false, flip_v: false });
+                let matrix = user_matrix(&frame, |x, y| {
+                    let (x, y) = placed(object.rect, &place, x, y);
+                    (x + edit.dx, y + edit.dy)
+                });
+                if let Some(image) = &edit.image {
+                    let was = page.objects().get(edit.index).and_then(|o| o.matrix()).map_err(|e| anyhow!("{e:?}"))?;
+                    let mut fresh = image_object(doc, image)?;
+                    fresh.apply_matrix(was).map_err(|e| anyhow!("{e:?}"))?;
+                    fresh.apply_matrix(matrix).map_err(|e| anyhow!("{e:?}"))?;
+                    let slot = slots.entry(edit.index).or_default();
+                    slot.remove = true;
+                    slot.inserts.push(PdfPageObject::Image(fresh));
                 } else {
-                    let _ = object.as_text_object_mut().map(|t| t.set_text(&original));
+                    let mut target = page.objects().get(edit.index).map_err(|e| anyhow!("{e:?}"))?;
+                    target.apply_matrix(matrix).map_err(|e| anyhow!("{e:?}"))?;
                 }
             }
-            if !in_place {
-                let matrix = object.matrix().map_err(|e| anyhow!("{e:?}"))?;
-                replacements.push((edit.index, change.text.clone(), choice, change.bold, change.italic, change.size / ratio, matrix, change.color));
+        }
+    }
+
+    for rewrite in &rewrites {
+        for (line, base) in &rewrite.pieces {
+            for piece in line {
+                let style = &piece.style;
+                let (token, text) = match piece.pen {
+                    blocks::Pen::Own(font, variant) => (own[font as usize][variant as usize], piece.text.clone()),
+                    blocks::Pen::Choice(choice, bold, italic) => {
+                        let text: String = writable(&piece.text, choice, bold, italic).into_iter().map(|p| p.1).collect();
+                        (cache.token(doc, choice, bold, italic, &text)?, text)
+                    }
+                };
+                let mut object = PdfPageTextObject::new(doc, &text, token, PdfPoints::new(style.size)).map_err(|e| anyhow!("{e:?}"))?;
+                object.set_fill_color(PdfColor::new(style.color[0], style.color[1], style.color[2], style.alpha)).map_err(|e| anyhow!("{e:?}"))?;
+                let [x, y] = rewrite.block.place(piece.x, *base);
+                object.apply_matrix(frame.placement(x + rewrite.edit.dx, y + rewrite.edit.dy, rewrite.block.angle, style.stretch, 1.0)).map_err(|e| anyhow!("{e:?}"))?;
+                let slot = slots.entry(rewrite.at).or_default();
+                slot.order = rewrite.edit.order;
+                slot.inserts.push(PdfPageObject::Text(object));
             }
         }
     }
-    // Replacement text objects use a standard/bundled font of the same family, keeping position and transform.
-    // The same page handle is kept throughout: re-loading the page would discard un-generated changes.
-    for (index, text, choice, bold, italic, size, matrix, rgb) in &replacements {
-        let token = cache.token(doc, *choice, *bold, *italic, text)?;
-        let mut object = PdfPageTextObject::new(doc, text, token, PdfPoints::new(*size)).map_err(|e| anyhow!("{e:?}"))?;
-        object.set_fill_color(color(*rgb, 1.0)).map_err(|e| anyhow!("{e:?}"))?;
-        object.apply_matrix(*matrix).map_err(|e| anyhow!("{e:?}"))?;
-        page.objects_mut().add_text_object(object).map_err(|e| anyhow!("{e:?}"))?;
-        to_remove.push(*index);
+
+    let (mut front, mut back) = (Vec::new(), Vec::new());
+    for (index, slot) in slots.into_iter().rev() {
+        let mut moved = Vec::new();
+        if slot.remove || slot.order != 0 {
+            let object = page.objects_mut().remove_object_at_index(index).map_err(|e| anyhow!("{e:?}"))?;
+            if !slot.remove {
+                moved.push(object);
+            }
+        }
+        if slot.order == 0 {
+            for object in slot.inserts.into_iter().rev() {
+                page.objects_mut().insert_object_at_index(index, object).map_err(|e| anyhow!("{e:?}"))?;
+            }
+        } else {
+            moved.extend(slot.inserts);
+            let list = if slot.order > 0 { &mut front } else { &mut back };
+            list.extend(moved.into_iter().rev());
+        }
     }
-    to_remove.sort_unstable();
-    to_remove.dedup();
-    for index in to_remove.into_iter().rev() {
-        let _ = page.objects_mut().remove_object_at_index(index);
+    for object in front.into_iter().rev() {
+        page.objects_mut().add_object(object).map_err(|e| anyhow!("{e:?}"))?;
+    }
+    for object in back {
+        page.objects_mut().insert_object_at_index(0, object).map_err(|e| anyhow!("{e:?}"))?;
     }
     page.regenerate_content().map_err(|e| anyhow!("{e:?}"))?;
     *fonts_cache = cache.tokens;
     Ok(())
 }
 
+pub const NOTE_INK: [u8; 3] = [0x55, 0x46, 0x1a];
+
+fn write_lines(doc: &mut PdfDocument<'static>, cache: &mut FontCache, page: &mut PdfPage<'static>, frame: &PageFrame, item: &Item, ink: PdfColor) -> Result<()> {
+    let (font, bold, italic) = item.face();
+    for (line, mut x, baseline) in item.lines() {
+        for (choice, text) in writable(&line, font, bold, italic) {
+            let width = measure(&text, choice, bold, italic, item.size);
+            if !text.trim().is_empty() {
+                // The whole text decides between a standard and the bundled font, so all lines look the same.
+                let token = cache.token(doc, choice, bold, italic, if choice == font { &item.text } else { &text })?;
+                let mut object = PdfPageTextObject::new(doc, &text, token, PdfPoints::new(item.size)).map_err(|e| anyhow!("{e:?}"))?;
+                object.set_fill_color(ink).map_err(|e| anyhow!("{e:?}"))?;
+                object.apply_matrix(frame.placement(x, baseline, 0.0, 1.0, 1.0)).map_err(|e| anyhow!("{e:?}"))?;
+                page.objects_mut().add_text_object(object).map_err(|e| anyhow!("{e:?}"))?;
+            }
+            x += width;
+        }
+    }
+    Ok(())
+}
+
 /// Writes new items onto a page as native PDF objects.
-pub fn apply_items(doc: &mut PdfDocument<'static>, page_index: usize, items: &[Item], fonts_cache: &mut HashMap<(FontChoice, bool, bool, bool), PdfFontToken>) -> Result<()> {
+pub fn apply_items(doc: &mut PdfDocument<'static>, page_index: usize, items: &[Item], fonts_cache: &mut HashMap<FontKey, PdfFontToken>) -> Result<()> {
     if items.is_empty() {
         return Ok(());
     }
@@ -501,18 +689,6 @@ pub fn apply_items(doc: &mut PdfDocument<'static>, page_index: usize, items: &[I
         let page = doc.pages().get(page_index as PdfPageIndex).map_err(|e| anyhow!("{e:?}"))?;
         PageFrame::of(&page)
     };
-    // Resolve fonts first (needs &mut doc), then add objects.
-    let mut tokens = HashMap::new();
-    for item in items.iter().filter(|i| i.kind.has_text()) {
-        let (font, bold) = match item.kind {
-            ItemKind::Stamp => (FontChoice::Sans, true),
-            ItemKind::Note => (FontChoice::Sans, false),
-            _ => (item.font, item.bold),
-        };
-        let italic = item.kind == ItemKind::Text && item.italic;
-        let token = cache.token(doc, font, bold, italic, &item.text)?;
-        tokens.insert(item.id, (token, font, bold, italic));
-    }
     let user_rect = |r: [f32; 4]| {
         let (ax, ay) = frame.to_user(r[0], r[1]);
         let (bx, by) = frame.to_user(r[0] + r[2], r[1] + r[3]);
@@ -525,26 +701,11 @@ pub fn apply_items(doc: &mut PdfDocument<'static>, page_index: usize, items: &[I
         let width = PdfPoints::new(item.stroke_width.max(0.25));
         match item.kind {
             ItemKind::Text => {
-                let (token, ..) = tokens[&item.id];
-                for (i, line) in item.lines().iter().enumerate() {
-                    if line.is_empty() {
-                        continue;
-                    }
-                    let mut object = PdfPageTextObject::new(doc, line, token, PdfPoints::new(item.size)).map_err(|e| anyhow!("{e:?}"))?;
-                    object.set_fill_color(stroke).map_err(|e| anyhow!("{e:?}"))?;
-                    let baseline = item.y + item.size * (0.88 + i as f32 * LINE_HEIGHT);
-                    object.apply_matrix(frame.placement(item.x, baseline, 0.0, 1.0, 1.0)).map_err(|e| anyhow!("{e:?}"))?;
-                    page.objects_mut().add_text_object(object).map_err(|e| anyhow!("{e:?}"))?;
-                }
+                write_lines(doc, &mut cache, &mut page, &frame, item, stroke)?;
             }
             ItemKind::Image | ItemKind::Signature => {
                 let Some(image) = &item.image else { continue };
-                let mut object = if image.jpeg {
-                    PdfPageImageObject::new_from_jpeg_reader(doc, Cursor::new(image.bytes.clone())).map_err(|e| anyhow!("{e:?}"))?
-                } else {
-                    let decoded = image::load_from_memory(&image.bytes).map_err(|e| anyhow!("{e}"))?;
-                    PdfPageImageObject::new(doc, &decoded).map_err(|e| anyhow!("{e:?}"))?
-                };
+                let mut object = image_object(doc, image)?;
                 object.apply_matrix(frame.placement(item.x, item.y + item.h, 0.0, item.w, item.h)).map_err(|e| anyhow!("{e:?}"))?;
                 if item.opacity < 0.999 {
                     let _ = object.set_fill_color(PdfColor::new(255, 255, 255, (item.opacity * 255.0) as u8));
@@ -611,23 +772,7 @@ pub fn apply_items(doc: &mut PdfDocument<'static>, page_index: usize, items: &[I
                 let path = PdfPagePathObject::new_rect(doc, user_rect(item.rect()), border, Some(PdfPoints::new(if item.kind == ItemKind::Stamp { item.stroke_width.max(1.5) } else { 0.8 })), fill)
                     .map_err(|e| anyhow!("{e:?}"))?;
                 page.objects_mut().add_path_object(path).map_err(|e| anyhow!("{e:?}"))?;
-                let (token, font, bold, italic) = tokens[&item.id];
-                let lines = item.lines();
-                let text_color = if item.kind == ItemKind::Note { color([0x55, 0x46, 0x1a], 1.0) } else { stroke };
-                let block = lines.len() as f32 * item.size * LINE_HEIGHT;
-                for (i, line) in lines.iter().enumerate() {
-                    if line.is_empty() {
-                        continue;
-                    }
-                    let lw = measure(line, font, bold, italic, item.size);
-                    let x = if item.kind == ItemKind::Stamp { item.x + (item.w - lw) / 2.0 } else { item.x + 6.0 };
-                    let top = if item.kind == ItemKind::Stamp { item.y + (item.h - block) / 2.0 } else { item.y + 5.0 };
-                    let baseline = top + item.size * (0.88 + i as f32 * LINE_HEIGHT);
-                    let mut object = PdfPageTextObject::new(doc, line, token, PdfPoints::new(item.size)).map_err(|e| anyhow!("{e:?}"))?;
-                    object.set_fill_color(text_color).map_err(|e| anyhow!("{e:?}"))?;
-                    object.apply_matrix(frame.placement(x, baseline, 0.0, 1.0, 1.0)).map_err(|e| anyhow!("{e:?}"))?;
-                    page.objects_mut().add_text_object(object).map_err(|e| anyhow!("{e:?}"))?;
-                }
+                write_lines(doc, &mut cache, &mut page, &frame, item, if item.kind == ItemKind::Note { color(NOTE_INK, 1.0) } else { stroke })?;
             }
         }
     }
@@ -636,9 +781,38 @@ pub fn apply_items(doc: &mut PdfDocument<'static>, page_index: usize, items: &[I
     Ok(())
 }
 
+fn quarter(degrees: i32) -> PdfPageRenderRotation {
+    match degrees.rem_euclid(360) {
+        90 => PdfPageRenderRotation::Degrees90,
+        180 => PdfPageRenderRotation::Degrees180,
+        270 => PdfPageRenderRotation::Degrees270,
+        _ => PdfPageRenderRotation::None,
+    }
+}
+
+/// Opens a document with one page turned clockwise by `rotate` degrees, the way the editor shows it.
+fn load_turned(bytes: &[u8], password: Option<&str>, page: usize, rotate: i32) -> Result<PdfDocument<'static>> {
+    let doc = crate::engine::load(bytes, password)?;
+    if rotate.rem_euclid(360) != 0 {
+        let mut page = doc.pages().get(page as PdfPageIndex).map_err(|e| anyhow!("{e:?}"))?;
+        let current = PageFrame::of(&page).rotation;
+        page.set_rotation(quarter(current + rotate));
+    }
+    Ok(doc)
+}
+
+/// Editable content of one page.
+pub fn read_page(bytes: &[u8], password: Option<&str>, page: usize, rotate: i32) -> Result<PageObjects> {
+    let doc = load_turned(bytes, password, page, rotate)?;
+    let mut page = doc.pages().get(page as PdfPageIndex).map_err(|e| anyhow!("{e:?}"))?;
+    let mut content = blocks::extract(&page);
+    super::ownfont::learn(&doc, &mut page, &mut content, true)?;
+    Ok(content)
+}
+
 /// Renders one page with existing-object edits applied (new items are drawn by the UI on top).
-pub fn render_edited(bytes: &[u8], password: Option<&str>, page_index: usize, edits: &[ObjEdit], scale: f32) -> Result<image::RgbaImage> {
-    let mut doc = crate::engine::load(bytes, password)?;
+pub fn render_edited(bytes: &[u8], password: Option<&str>, page_index: usize, rotate: i32, edits: &[ObjEdit], scale: f32) -> Result<image::RgbaImage> {
+    let mut doc = load_turned(bytes, password, page_index, rotate)?;
     let mut cache = HashMap::new();
     apply_edits(&mut doc, page_index, edits, &mut cache)?;
     let page = doc.pages().get(page_index as PdfPageIndex).map_err(|e| anyhow!("{e:?}"))?;
@@ -668,10 +842,15 @@ mod tests {
 
     #[test]
     fn wraps_like_measurement() {
-        let lines = wrap_text("The quick brown fox jumps over the lazy dog", FontChoice::Sans, false, false, 12.0, 100.0);
+        let mut item = Item::new(ItemKind::Text, 0.0, 0.0, 100.0, 0.0);
+        item.text = "The quick brown fox jumps over the lazy dog".into();
+        item.size = 12.0;
+        item.wrap = true;
+        let lines = item.lines();
         assert!(lines.len() > 1);
-        for l in &lines {
-            assert!(measure(l, FontChoice::Sans, false, false, 12.0) <= 100.0 || !l.contains(' '));
+        for (line, ..) in &lines {
+            assert!(measure(line, FontChoice::Sans, false, false, 12.0) <= 101.0, "{line}");
         }
+        assert_eq!(lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join(" "), item.text);
     }
 }

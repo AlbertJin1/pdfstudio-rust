@@ -76,6 +76,13 @@ fn recognize_windows(input: &Path, lang: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim_start_matches('\u{feff}').replace('\r', "").trim().to_string())
 }
 
+/// The chosen language if it is installed, otherwise English or whatever there is.
+pub fn preferred(chosen: &str) -> String {
+    let all = languages();
+    let same = all.iter().find(|l| *l == chosen);
+    same.or_else(|| all.iter().find(|l| l.to_lowercase().starts_with("en"))).or(all.first()).cloned().unwrap_or_else(|| chosen.to_string())
+}
+
 pub fn language_label(code: &str) -> String {
     let known = [
         ("eng", "English"),

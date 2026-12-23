@@ -4,8 +4,8 @@
 //! `PDFSTUDIO_SCRIPT` names the script file, `PDFSTUDIO_SHOTS` the folder for screenshots and `ui.log`.
 //! Coordinates are screenshot pixels. One command per line:
 //! `wait ms` · `shot name` · `move x y` · `click x y` · `rclick x y` · `dclick x y` · `ctrlclick x y` ·
-//! `shiftclick x y` · `drag x1 y1 x2 y2` · `scroll x y dy` · `key ctrl+shift+a` · `type text` · `open path` ·
-//! `edit path` · `photo path` · `mode name` · `theme light|dark` · `modal name` · `answer path|path` (next file dialog) · `size w h` · `state` · `quit`
+//! `shiftclick x y` · `drag x1 y1 x2 y2` · `down x y` · `glide x1 y1 x2 y2` · `up x y` · `quick name` (screenshot without a pause) · `scroll x y dy` · `key ctrl+shift+a` · `type text` · `open path` ·
+//! `edit path` · `photo path` · `mode name` · `theme light|dark` · `modal name` · `answer path|path` (next file dialog) · `size w h` · `update path version` · `state` · `quit`
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -154,6 +154,19 @@ fn run(app: &mut App, ctx: &egui::Context, d: &mut Driver, line: &str) {
             }
             d.events.push_back((vec![button(to, PointerButton::Primary, false, none)], none));
         }
+        "down" => {
+            d.events.push_back((vec![Event::PointerMoved(at(0))], none));
+            d.events.push_back((vec![button(at(0), PointerButton::Primary, true, none)], none));
+        }
+        "glide" => {
+            for step in 1..=10 {
+                d.events.push_back((vec![Event::PointerMoved(at(0) + (at(2) - at(0)) * (step as f32 / 10.0))], none));
+            }
+        }
+        "up" => {
+            d.events.push_back((vec![button(at(0), PointerButton::Primary, false, none)], none));
+            settle = 0;
+        }
         "scroll" => {
             d.events.push_back((vec![Event::PointerMoved(at(0))], none));
             let dy = numbers.get(2).copied().unwrap_or(-300.0);
@@ -214,7 +227,7 @@ fn run(app: &mut App, ctx: &egui::Context, d: &mut Driver, line: &str) {
                 "ocr" => Some(Modal::ImageText(Box::new(modals::OcrState::new(&app.prefs)))),
                 "text" => Some(Modal::TextOverlay(Default::default())),
                 "cover" => Some(Modal::CoverOverlay([255, 255, 255])),
-                "guide" => Some(Modal::Guide(numbers.first().copied().unwrap_or(0.0) as usize)),
+                "guide" => Some(Modal::Guide(super::tour::Tour::new(numbers.first().copied().unwrap_or(0.0) as usize))),
                 "about" => Some(Modal::About),
                 "shortcuts" => Some(Modal::Shortcuts),
                 "review" => Some(Modal::Review(Default::default())),
@@ -228,7 +241,7 @@ fn run(app: &mut App, ctx: &egui::Context, d: &mut Driver, line: &str) {
                 d.log(&format!("toast: {}", t.text));
             }
         }
-        "shot" => {
+        "shot" | "quick" => {
             let path = d.out.join(format!("{rest}.png"));
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
                 let [w, h] = image.size;
@@ -237,7 +250,19 @@ fn run(app: &mut App, ctx: &egui::Context, d: &mut Driver, line: &str) {
                     let _ = png.save(path);
                 }
             })));
-            settle = 500;
+            settle = if name == "quick" { 0 } else { 500 };
+        }
+        "update" => {
+            // `update new.exe version`: installs a build the way "Update now" does.
+            let (path, version) = rest.rsplit_once(' ').unwrap_or((rest, "99.0.0"));
+            let ready = crate::services::monitor::ReadyUpdate { version: version.into(), notes: String::new(), path: path.into(), sha256: crate::update::file_sha256(path.as_ref()).unwrap_or_default() };
+            match crate::services::monitor::apply_update(&ready) {
+                Ok(()) => {
+                    app.allow_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(error) => d.log(&format!("update failed: {error}")),
+            }
         }
         "quit" => {
             app.allow_close = true;

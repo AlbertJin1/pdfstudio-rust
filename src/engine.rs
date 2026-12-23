@@ -60,10 +60,8 @@ fn candidate_paths() -> Vec<PathBuf> {
 
 #[cfg(embedded_pdfium)]
 fn extract_embedded() -> Result<PathBuf> {
-    use sha2::{Digest, Sha256};
     static BYTES: &[u8] = include_bytes!(env!("PDFSTUDIO_PDFIUM_PATH"));
-    let digest = hex::encode(Sha256::digest(BYTES));
-    let dir = crate::paths::data_dir().join("runtime").join(&digest[..16]);
+    let dir = crate::paths::data_dir().join("runtime").join(env!("PDFSTUDIO_PDFIUM_SHA"));
     let target = dir.join(env!("PDFSTUDIO_PDFIUM_NAME"));
     if target.exists() && std::fs::metadata(&target).map(|m| m.len() as usize == BYTES.len()).unwrap_or(false) {
         return Ok(target);

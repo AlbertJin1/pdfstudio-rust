@@ -1,8 +1,10 @@
 //! The egui desktop interface.
 
+pub mod anim;
 pub mod app;
 #[cfg(feature = "uidriver")]
 pub mod driver;
+pub mod dock;
 pub mod editor;
 pub mod icons;
 pub mod jobs;
@@ -16,20 +18,35 @@ pub use rfd::FileDialog;
 #[cfg(feature = "uidriver")]
 pub use driver::FileDialog;
 pub mod signature;
+pub mod splash;
 pub mod theme;
 pub mod thumbs;
+pub mod tour;
 pub mod views;
 pub mod widgets;
 
 /// Starts the desktop app.
 pub fn run() -> eframe::Result<()> {
+    let prefs = crate::prefs::Prefs::load();
+    anim::set_reduced(prefs.reduce_motion);
+    // Scripted test runs drive the main window straight away.
+    let scripted = cfg!(feature = "uidriver") && std::env::var_os("PDFSTUDIO_SPLASH").is_none();
+    if prefs.show_splash && !scripted {
+        splash::start(!prefs.reduce_motion);
+    }
+    splash::stage(1);
     let icon = image::load_from_memory(include_bytes!("../../assets/pdf-studio-256.png")).ok().map(|i| {
         let rgba = i.to_rgba8();
         egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
     });
-    let mut viewport = egui::ViewportBuilder::default().with_title("PDF Studio").with_app_id("pdfstudio").with_inner_size([1360.0, 860.0]).with_min_inner_size([980.0, 640.0]).with_drag_and_drop(true).with_decorations(false);
+    let mut viewport = egui::ViewportBuilder::default().with_title("PDF Studio").with_app_id("com.regualos.pdfstudio").with_inner_size([1360.0, 860.0]).with_min_inner_size([980.0, 640.0]).with_drag_and_drop(true).with_decorations(false);
     if let Some(icon) = icon {
         viewport = viewport.with_icon(icon);
+    }
+    // Scripted runs stay off screen and never take the keyboard from whoever is using the computer.
+    let centered = !scripted;
+    if scripted {
+        viewport = viewport.with_active(false).with_taskbar(false).with_position([-6000.0, 0.0]);
     }
     // OpenGL first (fast start, small footprint); computers without a usable OpenGL driver — remote desktop
     // sessions, VMs, old integrated graphics — fall back to wgpu (Direct3D 12 / Vulkan, including the
@@ -41,7 +58,7 @@ pub fn run() -> eframe::Result<()> {
     };
     let mut last = None;
     for renderer in renderers {
-        let mut options = eframe::NativeOptions { viewport: viewport.clone(), centered: true, renderer, ..Default::default() };
+        let mut options = eframe::NativeOptions { viewport: viewport.clone(), centered, renderer, ..Default::default() };
         // The scripted test run must not stall on vsync when other windows cover it.
         if cfg!(feature = "uidriver") {
             options.glow_options.vsync = false;

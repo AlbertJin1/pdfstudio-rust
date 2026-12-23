@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use egui::{Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Rect, ResizeDirection, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportCommand, pos2, vec2};
 
+use super::anim;
 use super::app::{App, Mode, PickKind};
 use super::icons::{self, Icon};
 use super::modals::Modal;
@@ -53,11 +54,9 @@ pub fn resize_edges(ctx: &egui::Context) {
 fn window_button(ui: &mut Ui, icon: Icon, tooltip: &str, close: bool) -> egui::Response {
     let p = pal();
     let (rect, response) = ui.allocate_exact_size(vec2(46.0, TITLEBAR_HEIGHT - 1.0), Sense::click());
-    let hovered = response.hovered();
-    if hovered {
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, if close { Color32::from_rgb(0xc4, 0x2b, 0x1c) } else { p.surface2 });
-    }
-    let color = if hovered && close { Color32::WHITE } else { p.soft };
+    let t = anim::toggle(ui.ctx(), response.id, response.hovered());
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, if close { Color32::from_rgb(0xc4, 0x2b, 0x1c) } else { p.surface2 }.gamma_multiply(t));
+    let color = if close { anim::blend(p.soft, Color32::WHITE, t) } else { p.soft };
     icons::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(17.0)), icon, color);
     response.on_hover_text(tooltip)
 }
@@ -74,9 +73,11 @@ fn tab(ui: &mut Ui, icon: Icon, label: &str, active: bool, closable: bool) -> (b
         ui.painter().rect(rect.expand2(vec2(0.0, 0.5)), radius, p.panel, Stroke::new(1.0, p.border), StrokeKind::Inside);
         // Blend the tab into the bar below it.
         ui.painter().rect_filled(Rect::from_min_max(pos2(rect.left() + 1.0, rect.bottom() - 1.5), pos2(rect.right() - 1.0, rect.bottom() + 1.0)), CornerRadius::ZERO, p.panel);
-        ui.painter().rect_filled(Rect::from_min_max(pos2(rect.left() + 11.0, rect.top()), pos2(rect.right() - 11.0, rect.top() + 2.0)), CornerRadius::same(1), p.accent_text);
-    } else if response.hovered() {
-        ui.painter().rect_filled(rect, radius, p.surface2);
+        // The marker grows out of the middle of the tab that was just opened.
+        let half = (rect.width() / 2.0 - 11.0) * anim::appear(ui.ctx(), response.id.with("marker"), 0.22);
+        ui.painter().rect_filled(Rect::from_min_max(pos2(rect.center().x - half, rect.top()), pos2(rect.center().x + half, rect.top() + 2.0)), CornerRadius::same(1), p.accent_text);
+    } else {
+        ui.painter().rect_filled(rect, radius, p.surface2.gamma_multiply(anim::toggle(ui.ctx(), response.id, response.hovered())));
     }
     let color = if active { p.text } else { p.soft };
     icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(15.0)), icon, p.accent_text);
@@ -95,9 +96,9 @@ fn tab(ui: &mut Ui, icon: Icon, label: &str, active: bool, closable: bool) -> (b
     (response.clicked() && !closed, closed)
 }
 
-fn add_tab_button(ui: &mut Ui, tooltip: &str) -> bool {
+fn add_tab_button(ui: &mut Ui, tooltip: &str) -> egui::Response {
     ui.allocate_ui_with_layout(vec2(28.0, TITLEBAR_HEIGHT - 8.0), Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
-        widgets::icon_button_sized(ui, Icon::Plus, tooltip, true, false, 28.0).clicked()
+        widgets::icon_button_sized(ui, Icon::Plus, tooltip, true, false, 28.0)
     })
     .inner
 }
@@ -163,8 +164,6 @@ pub fn title_bar(app: &mut App, ui: &mut Ui) {
                 if closed {
                     app.close_editor_tab();
                 }
-            } else if add_tab_button(ui, "Open an Edit PDF tab") {
-                app.set_mode(Mode::Edit);
             }
             if app.photo.is_some() {
                 let (clicked, closed) = tab(ui, Icon::Crop, "Photo Editing", app.mode == Mode::Photo, true);
@@ -174,8 +173,24 @@ pub fn title_bar(app: &mut App, ui: &mut Ui) {
                 if closed {
                     app.close_photo_tab();
                 }
-            } else if add_tab_button(ui, "Open a Photo Editing tab") {
-                app.set_mode(Mode::Photo);
+            }
+            let missing: Vec<(Icon, &str, Mode)> = [(app.editor.is_none(), (Icon::FilePen, "Edit PDF", Mode::Edit)), (app.photo.is_none(), (Icon::Crop, "Photo Editing", Mode::Photo))].into_iter().filter(|m| m.0).map(|m| m.1).collect();
+            if !missing.is_empty() {
+                let button = add_tab_button(ui, "New tab");
+                if let [(_, _, mode)] = missing[..] {
+                    if button.clicked() {
+                        app.set_mode(mode);
+                    }
+                } else {
+                    egui::Popup::menu(&button).width(170.0).show(|ui| {
+                        for (icon, label, mode) in missing {
+                            if widgets::menu_item(ui, icon, label).clicked() {
+                                app.set_mode(mode);
+                                ui.close();
+                            }
+                        }
+                    });
+                }
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -221,17 +236,21 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if widgets::icon_button(ui, Icon::Info, "About PDF Studio", true).clicked() {
+                let about = widgets::icon_button(ui, Icon::Info, "About PDF Studio", true);
+                let end = about.rect;
+                if about.clicked() {
                     app.modal = Some(Modal::About);
                 }
                 if widgets::icon_button(ui, Icon::Help, "User guide (F1)", true).clicked() {
-                    app.modal = Some(Modal::Guide(0));
+                    app.modal = Some(Modal::Guide(super::tour::Tour::new(0)));
                 }
                 if widgets::icon_button(ui, Icon::Keyboard, "Keyboard shortcuts", true).clicked() {
                     app.modal = Some(Modal::Shortcuts);
                 }
                 let (icon, tip) = if app.dark { (Icon::Sun, "Switch to light theme") } else { (Icon::Moon, "Switch to dark theme") };
-                if widgets::icon_button(ui, icon, tip, true).clicked() {
+                let theme = widgets::icon_button(ui, icon, tip, true);
+                super::tour::mark(ui, "help", theme.rect.union(end));
+                if theme.clicked() {
                     app.prefs.theme = if app.dark { ThemeMode::Light } else { ThemeMode::Dark };
                     app.save_prefs();
                 }
@@ -266,11 +285,16 @@ fn nav_item(ui: &mut Ui, collapsed: bool, item: Nav<'_>, tooltip: &str) -> egui:
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 40.0), Sense::click());
     let hovered = response.hovered();
+    let on = anim::toggle(ui.ctx(), response.id.with("on"), item.active);
+    let t = anim::toggle(ui.ctx(), response.id, hovered);
+    ui.painter().rect_filled(rect, CornerRadius::same(10), p.surface2.gamma_multiply(t * (1.0 - on)));
+    if on > 0.0 {
+        ui.painter().rect(rect, CornerRadius::same(10), p.accent_soft.gamma_multiply(on), Stroke::new(1.0, p.accent_text.gamma_multiply(0.25 * on)), StrokeKind::Inside);
+    }
     if item.active {
-        ui.painter().rect(rect, CornerRadius::same(10), p.accent_soft, Stroke::new(1.0, p.accent_text.gamma_multiply(0.25)), StrokeKind::Inside);
-        ui.painter().rect_filled(Rect::from_min_size(pos2(rect.left() - 13.0, rect.top() + 9.0), vec2(3.0, 22.0)), CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, p.accent_text);
-    } else if hovered {
-        ui.painter().rect_filled(rect, CornerRadius::same(10), p.surface2);
+        // One marker for the whole list: it travels to the active entry.
+        let y = anim::value(ui.ctx(), egui::Id::unique("nav-marker"), rect.top() + 9.0, 0.2);
+        ui.painter().rect_filled(Rect::from_min_size(pos2(rect.left() - 13.0, y), vec2(3.0, 22.0)), CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, p.accent_text);
     }
     let color = if item.active { p.accent_text } else { p.soft };
     let icon_color = if item.active || hovered { p.accent_text } else { p.weak };
@@ -287,10 +311,10 @@ fn nav_item(ui: &mut Ui, collapsed: bool, item: Nav<'_>, tooltip: &str) -> egui:
             right = b.left() - 6.0;
         }
         if let Some(count) = item.count {
-            let g = ui.painter().layout_no_wrap(count.to_string(), theme::heavy(10.0), Color32::WHITE);
+            let g = ui.painter().layout_no_wrap(count.to_string(), theme::heavy(10.0), p.on_accent);
             let b = Rect::from_min_size(pos2(right - g.size().x.max(10.0) - 11.0, rect.center().y - 9.0), vec2(g.size().x.max(10.0) + 11.0, 18.0));
             ui.painter().rect_filled(b, CornerRadius::same(6), p.accent);
-            ui.painter().galley(b.center() - g.size() / 2.0, g, Color32::WHITE);
+            ui.painter().galley(b.center() - g.size() / 2.0, g, p.on_accent);
         }
         if !item.hint.is_empty() {
             ui.painter().text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, item.hint, theme::bold(10.0), p.weak.gamma_multiply(0.75));
@@ -303,9 +327,8 @@ fn nav_item(ui: &mut Ui, collapsed: bool, item: Nav<'_>, tooltip: &str) -> egui:
 fn quick_item(ui: &mut Ui, collapsed: bool, icon: Icon, label: &str, tone: Color32, ink: Color32) -> bool {
     let p = pal();
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-    if response.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(10), p.surface2);
-    }
+    let t = anim::toggle(ui.ctx(), response.id, response.hovered());
+    ui.painter().rect_filled(rect, CornerRadius::same(10), p.surface2.gamma_multiply(t));
     let center = pos2(if collapsed { rect.center().x } else { rect.left() + 20.0 }, rect.center().y);
     let chip = Rect::from_center_size(center, Vec2::splat(26.0));
     ui.painter().rect_filled(chip, CornerRadius::same(8), tone);
@@ -342,10 +365,14 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     // Narrow windows always use the icon rail so the content never gets squeezed.
     let narrow = ctx.content_rect().width() < 920.0;
     let collapsed = app.prefs.sidebar_collapsed || narrow;
-    let width = if collapsed { RAIL_WIDTH } else { SIDEBAR_WIDTH };
-    egui::Panel::left("sidebar").exact_size(width).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel)).show(ui, |ui| {
+    // The bar slides between its two widths; labels appear once there is room for them.
+    let rail = super::dock::Rail { id: "sidebar", compact: RAIL_WIDTH, default: SIDEBAR_WIDTH, min: 210.0, max: 380.0 };
+    let kept = app.prefs.panels.get(rail.id).map(|p| p.width).unwrap_or(SIDEBAR_WIDTH);
+    let was = super::dock::PanelState { width: kept, open: !collapsed };
+    let (width, labels) = rail.width(&ctx, was);
+    let collapsed = !labels;
+    let rect = egui::Panel::left("sidebar").exact_size(width).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel)).show(ui, |ui| {
         let rect = ui.max_rect();
-        ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, p.border));
         egui::Panel::bottom("sidebar-footer").show_separator_line(false).frame(Frame::new().inner_margin(Margin { left: 12, right: 13, top: 10, bottom: 10 })).show(ui, |ui| footer(app, ui, collapsed));
         egui::CentralPanel::default().frame(Frame::new().inner_margin(Margin { left: 13, right: 13, top: 14, bottom: 0 })).show(ui, |ui| {
             egui::ScrollArea::vertical().id_salt("sidebar-scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -359,7 +386,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                     section(ui, "Workspace", Some((toggle_icon, "Collapse sidebar (Ctrl+B)")))
                 };
                 if toggled && !narrow {
-                    app.prefs.sidebar_collapsed = !collapsed;
+                    app.prefs.sidebar_collapsed = !app.prefs.sidebar_collapsed;
                     app.save_prefs();
                 }
                 ui.add_space(4.0);
@@ -384,11 +411,21 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                 ui.add_space(8.0);
             });
         });
-    });
+        rect
+    })
+    .inner;
+    if narrow {
+        ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, p.border));
+    } else if let Some(state) = rail.handle(ui, rect, was) {
+        app.prefs.sidebar_collapsed = !state.open;
+        app.prefs.panels.insert(rail.id.into(), state);
+        app.save_prefs();
+    }
 }
 
 fn navigation(app: &mut App, ui: &mut Ui, collapsed: bool) {
     let pages = app.ws.pages.len();
+    let mut first = Rect::NOTHING;
     for (mode, hint, badge, tooltip) in [
         (Mode::Home, "Ctrl 1", "", "Overview (Ctrl+1)"),
         (Mode::Workspace, "", "", "Page workspace (Ctrl+2)"),
@@ -399,7 +436,15 @@ fn navigation(app: &mut App, ui: &mut Ui, collapsed: bool) {
         (Mode::Settings, "", "", "Application settings (Ctrl+5)"),
     ] {
         let item = Nav { icon: mode.icon(), label: mode.label(), active: app.mode == mode, hint, count: (mode == Mode::Workspace && pages > 0).then_some(pages), badge };
-        if nav_item(ui, collapsed, item, tooltip).clicked() {
+        let response = nav_item(ui, collapsed, item, tooltip);
+        match mode {
+            Mode::Home => first = response.rect,
+            Mode::Edit => super::tour::mark(ui, "nav-edit", response.rect),
+            Mode::Photo => super::tour::mark(ui, "nav-photo", response.rect),
+            Mode::Settings => super::tour::mark(ui, "navigation", first.union(response.rect)),
+            _ => {}
+        }
+        if response.clicked() {
             let empty_editor = app.editor.as_ref().map(|e| !e.is_open()).unwrap_or(true);
             if mode == Mode::Edit && empty_editor && app.ws.sources.len() == 1 && app.ws.sources[0].kind == SourceKind::Pdf {
                 let s = app.ws.sources[0].clone();
@@ -510,7 +555,7 @@ fn footer(app: &mut App, ui: &mut Ui, collapsed: bool) {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(RichText::new("Your files stay yours").font(theme::bold(11.5)).color(p.success));
-                    ui.label(RichText::new("Processed on this device. No uploads.").size(10.0).color(p.weak));
+                    ui.label(RichText::new("Nothing leaves this computer.").size(10.0).color(p.weak));
                 });
             });
         });
@@ -520,18 +565,25 @@ fn footer(app: &mut App, ui: &mut Ui, collapsed: bool) {
     if account.hovered() {
         ui.painter().rect(row, CornerRadius::same(12), p.surface2, Stroke::new(1.0, p.border), StrokeKind::Inside);
     }
-    let avatar = Rect::from_min_size(row.min + vec2(8.0, 8.0), Vec2::splat(34.0));
+    let avatar = Rect::from_center_size(pos2(row.left() + 25.0, row.center().y), Vec2::splat(34.0));
     ui.painter().rect_filled(avatar, CornerRadius::same(10), p.accent);
-    ui.painter().text(avatar.center(), Align2::CENTER_CENTER, "PS", theme::heavy(11.0), Color32::WHITE);
-    ui.painter().text(pos2(avatar.right() + 10.0, row.center().y - 8.0), Align2::LEFT_CENTER, "PDF Studio", theme::bold(12.0), p.text);
-    ui.painter().text(pos2(avatar.right() + 10.0, row.center().y + 9.0), Align2::LEFT_CENTER, format!("Personal workspace · v{}", env!("CARGO_PKG_VERSION")), FontId::proportional(10.5), p.weak);
-    icons::paint(ui.painter(), Rect::from_center_size(pos2(row.right() - 14.0, row.center().y), Vec2::splat(15.0)), Icon::Settings, p.weak);
+    ui.painter().text(avatar.center(), Align2::CENTER_CENTER, "PS", theme::heavy(11.0), p.on_accent);
+    let gear = Rect::from_center_size(pos2(row.right() - 20.0, row.center().y), Vec2::splat(16.0));
+    let x = avatar.right() + 10.0;
+    let room = gear.left() - 8.0 - x;
+    let name = widgets::elided(ui, "Personal workspace", theme::bold(12.0), p.text, room);
+    let version = widgets::elided(ui, concat!("Version ", env!("CARGO_PKG_VERSION")), FontId::proportional(11.0), p.weak, room);
+    let top = row.center().y - (name.size().y + version.size().y) / 2.0;
+    let below = top + name.size().y;
+    ui.painter().galley(pos2(x, top), name, p.text);
+    ui.painter().galley(pos2(x, below), version, p.weak);
+    icons::paint(ui.painter(), gear, Icon::Settings, if account.hovered() { p.accent_text } else { p.weak });
     if account.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Open settings").clicked() {
         app.set_mode(Mode::Settings);
     }
     ui.add_space(4.0);
     let logo = if app.dark { &app.logos.rsc_dark } else { &app.logos.rsc_light };
     let size = logo.size_vec2();
-    let width = 132.0_f32.min(ui.available_width());
+    let width = 158.0_f32.min(ui.available_width());
     ui.vertical_centered(|ui| ui.add(egui::Image::new(logo).fit_to_exact_size(vec2(width, width * size.y / size.x.max(1.0)))));
 }

@@ -79,6 +79,11 @@ impl Thumbs {
         None
     }
 
+    /// A picture that is already rendered, without asking for one.
+    pub fn peek(&self, content: &PageContent, rotation: i32, size: u32) -> Option<TextureHandle> {
+        self.textures.get(&Self::key_for(content, rotation, size)).cloned()
+    }
+
     pub fn is_failed(&self, content: &PageContent, rotation: i32, size: u32) -> bool {
         self.failed.contains(&Self::key_for(content, rotation, size))
     }

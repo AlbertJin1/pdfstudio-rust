@@ -6,7 +6,7 @@ use std::sync::mpsc::Receiver;
 
 use egui::{Color32, CornerRadius, Frame, Id, Margin, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
 
-use super::app::{App, ExportSettings, Mode, PendingPassword, PickKind, ToastKind};
+use super::app::{App, ExportSettings, PendingPassword, PickKind, ToastKind};
 use super::icons::{self, Icon};
 use super::jobs::Apply;
 use super::theme::{self, pal};
@@ -156,7 +156,7 @@ impl PdfPicker {
                 }
                 if let Some((title, pages)) = workspace {
                     ui.add_space(4.0);
-                    widgets::note(ui, Icon::Layers, &format!("Or leave this empty to use the page workspace: {title} · {pages} page{}.", if pages == 1 { "" } else { "s" }), p.accent);
+                    widgets::note(ui, Icon::Layers, &format!("Or leave this empty to use the page workspace: {title} · {pages} page{}.", if pages == 1 { "" } else { "s" }), p.accent_text);
                 }
             }
         }
@@ -235,7 +235,7 @@ fn dialog<R>(ctx: &egui::Context, id: &str, eyebrow: &str, title: &str, width: f
     });
     let mut close = false;
     let modal_id = Id::unique(id);
-    let response = egui::Modal::new(modal_id).area(modal_area(ctx, modal_id)).frame(frame).backdrop_color(Color32::from_black_alpha(if p.dark { 150 } else { 90 })).show(ctx, |ui| {
+    let response = egui::Modal::new(modal_id).area(modal_area(ctx, modal_id)).frame(frame).backdrop_color(backdrop(ctx, modal_id, if p.dark { 150 } else { 90 })).show(ctx, |ui| {
         ui.set_width(width);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -256,6 +256,7 @@ fn dialog<R>(ctx: &egui::Context, id: &str, eyebrow: &str, title: &str, width: f
         // The modal area does not grow by itself, so ask for last frame's content height explicitly.
         let key = modal_id.with("content");
         let wanted: f32 = ctx.data(|d| d.get_temp(key)).unwrap_or(0.0);
+        ui.spacing_mut().scroll.fade.strength = 0.0;
         let out = ScrollArea::vertical().max_height(max_h).min_scrolled_height(wanted.min(max_h)).auto_shrink([false, true]).show(ui, add);
         if (out.content_size.y - wanted).abs() > 0.5 {
             ctx.data_mut(|d| d.insert_temp(key, out.content_size.y));
@@ -264,10 +265,28 @@ fn dialog<R>(ctx: &egui::Context, id: &str, eyebrow: &str, title: &str, width: f
         out.inner
     });
     remember_height(ctx, modal_id, &response.response);
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && response.is_top_modal {
-        close = true;
-    }
+    close |= dismissed(ctx, modal_id, &response);
     (response.inner, close)
+}
+
+/// Whether Esc was pressed or the space around the dialog was clicked. A click or Esc that closes an open list or
+/// colour picker only does that.
+pub fn dismissed<T>(ctx: &egui::Context, id: Id, response: &egui::ModalResponse<T>) -> bool {
+    let list = response.any_popup_open || egui::Popup::is_any_open(ctx);
+    let before = ctx.data_mut(|d| {
+        let before = d.get_temp::<bool>(id.with("list")).unwrap_or(false);
+        d.insert_temp(id.with("list"), list);
+        before
+    });
+    if list || before || !response.is_top_modal {
+        return false;
+    }
+    response.backdrop_response.clicked() || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+}
+
+/// Backdrop that darkens together with the dialog's entrance.
+pub fn backdrop(ctx: &egui::Context, id: Id, alpha: u8) -> Color32 {
+    Color32::from_black_alpha((alpha as f32 * super::anim::appear(ctx, id.with("backdrop"), 0.2)) as u8)
 }
 
 /// Modal area anchored from the top at a centring offset computed from last frame's height. (Anchoring at
@@ -276,7 +295,9 @@ pub fn modal_area(ctx: &egui::Context, id: Id) -> egui::Area {
     let screen = ctx.content_rect();
     let last: f32 = ctx.data(|d| d.get_temp(id.with("height"))).unwrap_or(screen.height() * 0.6);
     let top = ((screen.height() - last) / 2.0).max(24.0);
-    egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, top))
+    // Dialogs rise into place (egui fades the area in by itself).
+    let t = super::anim::appear(ctx, id.with("appear"), 0.22);
+    egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, top + (1.0 - t) * 18.0))
 }
 
 pub fn remember_height(ctx: &egui::Context, id: Id, response: &egui::Response) {
@@ -312,7 +333,7 @@ pub enum Modal {
     ConfirmDelete(usize),
     Confirm(ConfirmState),
     Review(ReviewState),
-    Guide(usize),
+    Guide(super::tour::Tour),
     About,
     Shortcuts,
     UpdateReady,
@@ -369,7 +390,7 @@ impl Modal {
             Modal::ConfirmDelete(n) => confirm_delete(ctx, app, *n),
             Modal::Confirm(s) => confirm_dialog(ctx, app, s),
             Modal::Review(s) => review_dialog(ctx, app, s),
-            Modal::Guide(step) => guide_dialog(ctx, app, step),
+            Modal::Guide(tour) => super::tour::show(ctx, app, tour),
             Modal::About => about_dialog(ctx, app),
             Modal::Shortcuts => shortcuts_dialog(ctx),
             Modal::UpdateReady => update_dialog(ctx, app),
@@ -427,13 +448,13 @@ fn export_dialog(ctx: &egui::Context, app: &mut App, s: &mut ExportState) -> boo
             widgets::field(ui, "Document title", |ui| widgets::text_input(ui, &mut s.settings.title, "My final document", ui.available_width()));
             widgets::field(ui, "Author", |ui| widgets::text_input(ui, &mut s.settings.author, "PDF Studio", ui.available_width()));
             let papers: Vec<(PaperSize, String)> = PaperSize::ALL.iter().map(|ps| (*ps, ps.label().to_string())).collect();
-            widgets::field(ui, "Page size", |ui| widgets::select(ui, "paper", &mut s.settings.paper, &papers, ui.available_width() - 8.0));
+            widgets::field(ui, "Page size", |ui| widgets::select(ui, "paper", &mut s.settings.paper, &papers, ui.available_width()));
             ui.add_space(4.0);
             widgets::check_row(ui, &mut s.settings.page_numbers, "Add page numbers", "A small number at the bottom of every page.");
             ui.add_space(8.0);
             widgets::section_label(ui, "File size");
             let modes: Vec<(usize, String)> = COMPRESSION.iter().enumerate().map(|(i, (l, h))| (i, if h.is_empty() { l.to_string() } else { format!("{l} — {h}") })).collect();
-            widgets::select(ui, "export-compression", &mut s.settings.compression, &modes, ui.available_width() - 8.0);
+            widgets::select(ui, "export-compression", &mut s.settings.compression, &modes, ui.available_width());
             if s.settings.compression >= 2 {
                 widgets::note(ui, Icon::Alert, "Compact modes rasterize every page: text, links and vector art become pixels. Use Compress PDF to keep text selectable.", p.warning);
             }
@@ -441,7 +462,7 @@ fn export_dialog(ctx: &egui::Context, app: &mut App, s: &mut ExportState) -> boo
             let ui = &mut cols[1];
             widgets::section_label(ui, "Diagonal watermark");
             let marks: Vec<(usize, String)> = WATERMARKS.iter().enumerate().map(|(i, l)| (i, l.to_string())).collect();
-            widgets::select(ui, "watermark", &mut s.settings.watermark_mode, &marks, ui.available_width() - 8.0);
+            widgets::select(ui, "watermark", &mut s.settings.watermark_mode, &marks, ui.available_width());
             if s.settings.watermark_mode == 4 {
                 widgets::text_input(ui, &mut s.settings.watermark_custom, "e.g. FOR REVIEW ONLY", ui.available_width());
             }
@@ -450,7 +471,7 @@ fn export_dialog(ctx: &egui::Context, app: &mut App, s: &mut ExportState) -> boo
                     ui.label("Colour");
                     widgets::color_edit(ui, &mut s.settings.watermark_color);
                     ui.label("Opacity");
-                    ui.add(egui::Slider::new(&mut s.settings.watermark_opacity, 10.0..=80.0).suffix("%").show_value(true));
+                    widgets::slider_value(ui, &mut s.settings.watermark_opacity, 10.0..=80.0, "%", 0);
                 });
                 ui.horizontal(|ui| {
                     ui.label("Angle");
@@ -637,30 +658,14 @@ fn split_dialog(ctx: &egui::Context, app: &mut App, s: &mut SplitState) -> bool 
             (SplitMode::Every, "Group pages", "A new PDF after every N pages"),
             (SplitMode::Ranges, "Custom ranges", "One PDF per range, e.g. 1-3, 4, 6-8"),
         ] {
-            let selected = s.mode == mode;
-            let frame = Frame::new()
-                .fill(if selected { p.accent_soft } else { p.surface2 })
-                .stroke(Stroke::new(1.0, if selected { p.accent.gamma_multiply(0.6) } else { p.border }))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::symmetric(12, 8));
-            let r = frame.show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut s.mode, mode, "");
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(title).font(theme::bold(13.0)));
-                        widgets::small(ui, hint);
-                    });
-                    if mode == SplitMode::Every {
-                        widgets::right_row(ui, |ui| {
-                            if ui.add(egui::DragValue::new(&mut s.every).range(1..=total.max(1)).suffix(" pages")).changed() {
-                                s.mode = SplitMode::Every;
-                            }
-                        });
-                    }
-                });
+            let every = &mut s.every;
+            let mut typed = false;
+            let clicked = widgets::choice_row(ui, s.mode == mode, title, hint, |ui| {
+                if mode == SplitMode::Every {
+                    typed = ui.add(egui::DragValue::new(every).range(1..=total.max(1)).suffix(" pages")).changed();
+                }
             });
-            if r.response.interact(Sense::click()).clicked() {
+            if clicked || typed {
                 s.mode = mode;
             }
         }
@@ -830,7 +835,7 @@ fn images_dialog(ctx: &egui::Context, app: &mut App, s: &mut ImagesState) -> boo
             widgets::field(ui, "Resolution", |ui| widgets::select(ui, "img-dpi", &mut s.dpi, &dpis, 200.0));
         });
         if s.format == ImageFormatChoice::Jpeg {
-            widgets::field(ui, "JPG quality", |ui| ui.add(egui::Slider::new(&mut s.quality, 40..=100).suffix("%")));
+            widgets::field(ui, "JPG quality", |ui| widgets::quality(ui, &mut s.quality, 40..=100));
         }
         ui.add_space(8.0);
         if let Some(folder) = s.folder.as_mut() {
@@ -1124,7 +1129,7 @@ fn compress_dialog(ctx: &egui::Context, app: &mut App, s: &mut CompressState) ->
                 ui.horizontal_wrapped(|ui| {
                     for preset in Preset::ALL {
                         let selected = s.preset == preset;
-                        if ui.selectable_label(selected, RichText::new(preset.label()).font(theme::bold(12.5))).clicked() {
+                        if widgets::chip(ui, preset.label(), selected).clicked() {
                             s.preset = preset;
                             let (dpi, q) = preset.defaults();
                             s.dpi = dpi;
@@ -1136,15 +1141,18 @@ fn compress_dialog(ctx: &egui::Context, app: &mut App, s: &mut CompressState) ->
             }
             TargetMode::Percent => {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Slider::new(&mut s.percent, 5.0..=95.0).suffix("% of original").integer());
-                    widgets::small(ui, format!("≈ {}", crate::util::format_bytes((original * s.percent / 100.0) as u64)));
+                    ui.scope(|ui| {
+                        ui.set_max_width(ui.available_width() - 130.0);
+                        widgets::slider_value(ui, &mut s.percent, 5.0..=95.0, "%", 0);
+                    });
+                    widgets::small(ui, format!("of the original, ≈ {}", crate::util::format_bytes((original * s.percent / 100.0) as u64)));
                 });
             }
             TargetMode::Megabytes => {
                 ui.horizontal(|ui| {
                     ui.add(egui::DragValue::new(&mut s.megabytes).range(0.05..=2000.0).speed(0.05).max_decimals(2).suffix(" MB"));
                     for mb in [0.5f32, 1.0, 2.0, 5.0, 10.0] {
-                        if ui.small_button(format!("{mb} MB")).clicked() {
+                        if widgets::chip(ui, &format!("{mb} MB"), (s.megabytes - mb).abs() < 0.001).clicked() {
                             s.megabytes = mb;
                         }
                     }
@@ -1176,7 +1184,7 @@ fn compress_dialog(ctx: &egui::Context, app: &mut App, s: &mut CompressState) ->
                     .collect();
                 widgets::field(ui, "Image resolution", |ui| widgets::select(ui, "c-dpi", &mut s.dpi, &dpis, 170.0));
                 ui.add_space(10.0);
-                widgets::field(ui, "JPEG quality", |ui| ui.add(egui::Slider::new(&mut s.quality, 15..=95)));
+                widgets::field(ui, "JPEG quality", |ui| widgets::quality(ui, &mut s.quality, 15..=95));
             });
             widgets::field(ui, "Colour", |ui| {
                 widgets::segmented(ui, &mut s.color, &[(ColorMode::Color, "Keep colour"), (ColorMode::Grayscale, "Grayscale"), (ColorMode::Monochrome, "Black & white (raster)")])
@@ -1278,7 +1286,7 @@ pub struct WordState {
 
 impl WordState {
     pub fn new(prefs: &Prefs) -> Self {
-        Self { picker: PdfPicker::default(), mode: WordMode::Auto, ocr: true, language: prefs.ocr_language.clone(), languages: crate::ocr::languages() }
+        Self { picker: PdfPicker::default(), mode: WordMode::Auto, ocr: true, language: crate::ocr::preferred(&prefs.ocr_language), languages: crate::ocr::languages() }
     }
 }
 
@@ -1292,7 +1300,7 @@ fn word_dialog(ctx: &egui::Context, app: &mut App, s: &mut WordState) -> bool {
             ui,
             Icon::FileText,
             "Create an editable .docx",
-            "Paragraphs keep their fonts, sizes, colours and alignment; ruled grids become real Word tables; pictures stay in place.",
+            "Headings, lists, tables, columns, headers, links and pictures become real Word content that looks like the PDF.",
         );
         ui.add_space(10.0);
         s.picker.show(ui, fallback.clone(), "Drop a PDF here to convert it");
@@ -1302,30 +1310,14 @@ fn word_dialog(ctx: &egui::Context, app: &mut App, s: &mut WordState) -> bool {
         ui.add_space(8.0);
         widgets::section_label(ui, "Conversion style");
         for mode in WordMode::ALL {
-            let selected = s.mode == mode;
-            let r = Frame::new()
-                .fill(if selected { p.accent_soft } else { p.surface2 })
-                .stroke(Stroke::new(1.0, if selected { p.accent.gamma_multiply(0.6) } else { p.border }))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut s.mode, mode, "");
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(mode.label()).font(theme::bold(13.0)));
-                            widgets::small(ui, mode.hint());
-                        });
-                    });
-                });
-            if r.response.interact(Sense::click()).clicked() {
+            if widgets::choice_row(ui, s.mode == mode, mode.label(), mode.hint(), |_| {}) {
                 s.mode = mode;
             }
         }
         if matches!(s.mode, WordMode::Auto | WordMode::Editable) {
             ui.add_space(8.0);
             if s.languages.is_empty() {
-                widgets::note(ui, Icon::Info, "Scanned pages need OCR, and this computer has no recognizer: they are inserted as pictures. Add an OCR language in Windows settings, or install Tesseract.", p.accent);
+                widgets::note(ui, Icon::Info, "Scanned pages need OCR, and this computer has no recognizer: they are inserted as pictures. Add an OCR language in Windows settings, or install Tesseract.", p.accent_text);
             } else {
                 widgets::check_row(ui, &mut s.ocr, "Recognize text on scanned pages (OCR)", "Runs on this computer.");
                 if s.ocr {
@@ -1371,10 +1363,10 @@ fn word_dialog(ctx: &egui::Context, app: &mut App, s: &mut WordState) -> bool {
                 message.push_str(&format!(", {} table{}", report.tables, if report.tables == 1 { "" } else { "s" }));
             }
             if report.ocr_pages > 0 {
-                message.push_str(&format!(", {} page(s) via OCR", report.ocr_pages));
+                message.push_str(&format!(", {} read with OCR", report.ocr_pages));
             }
             if report.picture_pages > 0 && options.mode != WordMode::Visual {
-                message.push_str(&format!(", {} page(s) kept as pictures", report.picture_pages));
+                message.push_str(&format!(", {} kept as {}", report.picture_pages, if report.picture_pages == 1 { "a picture" } else { "pictures" }));
             }
             message.push('.');
             app.notify_saved(message, target.clone());
@@ -1593,6 +1585,7 @@ fn convert_dialog(ctx: &egui::Context, app: &mut App, s: &mut ConvertState) -> b
             }
         }
         ui.add_space(8.0);
+        let before = (s.format, s.max_side, s.target, s.quality);
         ui.horizontal_wrapped(|ui| {
             widgets::field(ui, "Convert to", |ui| widgets::segmented(ui, &mut s.format, &OutFormat::ALL.map(|f| (f, f.label()))));
             ui.add_space(12.0);
@@ -1617,15 +1610,19 @@ fn convert_dialog(ctx: &egui::Context, app: &mut App, s: &mut ConvertState) -> b
             widgets::field(ui, "File size", |ui| widgets::select(ui, "conv-target", &mut s.target, &targets, 150.0));
         });
         if s.format == OutFormat::Jpg {
-            widgets::field(ui, "JPG quality", |ui| ui.add(egui::Slider::new(&mut s.quality, 40..=100)));
+            widgets::field(ui, "JPG quality", |ui| widgets::quality(ui, &mut s.quality, 40..=100));
         }
         if s.format == OutFormat::Webp && s.target > 0 {
             widgets::small(ui, "WebP output is lossless; size limits are met by reducing dimensions.");
         }
         widgets::small(ui, s.format.hint());
+        if before != (s.format, s.max_side, s.target, s.quality) {
+            // Other settings: the images can be converted again.
+            s.items.iter_mut().for_each(|i| i.result = None);
+        }
         widgets::footer(ui, |ui| {
             let n = s.items.iter().filter(|i| i.result.is_none()).count();
-            if widgets::button_ex(ui, Some(Icon::Refresh), &format!("Convert {n} image{}", if n == 1 { "" } else { "s" }), Kind::Primary, n > 0).clicked() {
+            if widgets::button_ex(ui, Some(Icon::Refresh), &if n == 0 { "Convert".to_string() } else { format!("Convert {n} image{}", if n == 1 { "" } else { "s" }) }, Kind::Primary, n > 0).clicked() {
                 run = true;
             }
             if widgets::plain(ui, "Close").clicked() {
@@ -1645,6 +1642,7 @@ fn convert_dialog(ctx: &egui::Context, app: &mut App, s: &mut ConvertState) -> b
     let options = crate::imaging::ConvertOptions { format: s.format, max_side: s.max_side, target_bytes: s.target, quality: s.quality };
     app.spawn(ctx, "Converting images", move |progress| {
         let mut results = Vec::new();
+        let mut large = 0;
         for (k, (index, path, name)) in todo.iter().enumerate() {
             progress.step(format!("Converting {name}"), k, todo.len());
             let result = std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| crate::imaging::convert(&bytes, name, &options).map_err(|e| e.to_string())).and_then(|converted| {
@@ -1652,14 +1650,14 @@ fn convert_dialog(ctx: &egui::Context, app: &mut App, s: &mut ConvertState) -> b
                 let target = crate::util::unique_path(&folder, &out_name);
                 std::fs::write(&target, &converted.bytes).map_err(|e| e.to_string())?;
                 if !converted.met_target {
-                    return Ok((target, converted.bytes.len() as u64, converted.width, converted.height));
+                    large += 1;
                 }
                 Ok((target, converted.bytes.len() as u64, converted.width, converted.height))
             });
             results.push((*index, result));
         }
         Ok(Box::new(move |app: &mut App| {
-            let ok = results.iter().filter(|r| r.1.is_ok()).count();
+            let (ok, total) = (results.iter().filter(|r| r.1.is_ok()).count(), results.len());
             if let Some(Modal::ImageConvert(state)) = app.modal.as_mut() {
                 for (index, result) in results {
                     if let Some(item) = state.items.get_mut(index) {
@@ -1670,7 +1668,15 @@ fn convert_dialog(ctx: &egui::Context, app: &mut App, s: &mut ConvertState) -> b
                     }
                 }
             }
-            app.notify_saved(format!("Converted {ok} image{} into {}.", if ok == 1 { "" } else { "s" }, folder.display()), folder.clone());
+            if ok > 0 {
+                app.notify_saved(format!("Converted {ok} image{} into {}.", if ok == 1 { "" } else { "s" }, folder.display()), folder.clone());
+            }
+            if ok < total {
+                app.notify(format!("{} of {total} images could not be converted. The list shows why.", total - ok), ToastKind::Error);
+            }
+            if large > 0 {
+                app.notify(format!("{large} image{} could not be made as small as asked.", if large == 1 { "" } else { "s" }), ToastKind::Info);
+            }
         }) as Apply)
     });
     true
@@ -1692,7 +1698,7 @@ pub struct OcrState {
 impl OcrState {
     pub fn new(prefs: &Prefs) -> Self {
         let languages = crate::ocr::languages();
-        let language = if languages.contains(&prefs.ocr_language) { prefs.ocr_language.clone() } else { languages.first().cloned().unwrap_or_else(|| "eng".into()) };
+        let language = crate::ocr::preferred(&prefs.ocr_language);
         Self { name: String::new(), image: None, texture: None, language, languages, text: String::new(), error: String::new() }
     }
 
@@ -1765,7 +1771,7 @@ fn ocr_dialog(ctx: &egui::Context, app: &mut App, s: &mut OcrState) -> bool {
                     .map(|l| (l.clone(), crate::ocr::language_label(l)))
                     .chain(s.languages.iter().filter(|l| *l != "eng" && s.languages.contains(&"eng".to_string())).map(|l| (format!("eng+{l}"), format!("English + {}", crate::ocr::language_label(l)))))
                     .collect();
-                widgets::field(ui, "Language", |ui| widgets::select(ui, "ocr-lang", &mut s.language, &options, ui.available_width() - 8.0));
+                widgets::field(ui, "Language", |ui| widgets::select(ui, "ocr-lang", &mut s.language, &options, ui.available_width()));
             }
             let ui = &mut cols[1];
             widgets::section_label(ui, "Recognized text");
@@ -1853,19 +1859,17 @@ fn text_overlay_dialog(ctx: &egui::Context, app: &mut App, s: &mut TextOverlaySt
         ui.add_space(8.0);
         ui.add(egui::TextEdit::multiline(&mut s.text).desired_rows(3).desired_width(f32::INFINITY).hint_text("Text to add"));
         ui.horizontal(|ui| {
-            ui.label("Size");
+            ui.spacing_mut().item_spacing.x = 6.0;
+            widgets::row_label(ui, "Size");
             ui.add(egui::DragValue::new(&mut s.size).range(6.0..=96.0).suffix(" pt"));
-            ui.label("Colour");
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            widgets::row_label(ui, "Colour");
             widgets::color_edit(ui, &mut s.color);
         });
-        ui.horizontal(|ui| {
-            ui.label("From left");
-            ui.add(egui::Slider::new(&mut s.x, 0.0..=90.0).suffix("%"));
-        });
-        ui.horizontal(|ui| {
-            ui.label("From top ");
-            ui.add(egui::Slider::new(&mut s.y, 0.0..=95.0).suffix("%"));
-        });
+        widgets::slider_row(ui, "From left", &mut s.x, 0.0..=90.0, None, "%", 0);
+        widgets::slider_row(ui, "From top", &mut s.y, 0.0..=95.0, None, "%", 0);
         widgets::footer(ui, |ui| {
             if widgets::button_ex(ui, Some(Icon::Check), &format!("Add to {n} page{}", if n == 1 { "" } else { "s" }), Kind::Primary, !s.text.trim().is_empty()).clicked() {
                 apply = true;
@@ -1897,14 +1901,12 @@ fn cover_dialog(ctx: &egui::Context, app: &mut App, color: &mut [u8; 3]) -> bool
         ui.add_space(6.0);
         widgets::note(ui, Icon::Alert, "A cover block is visual only — the text underneath is still in the PDF. It is not secure redaction.", p.warning);
         ui.horizontal(|ui| {
-            ui.label("Colour");
+            ui.spacing_mut().item_spacing.x = 6.0;
+            widgets::row_label(ui, "Colour");
             widgets::color_edit(ui, color);
         });
         for (label, i, max) in [("Left", 0usize, 100.0f32), ("Top", 1, 100.0), ("Width", 2, 100.0), ("Height", 3, 100.0)] {
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(50.0, 18.0), egui::Label::new(label));
-                ui.add(egui::Slider::new(&mut geo[i], 0.0..=max).suffix("%"));
-            });
+            widgets::slider_row(ui, label, &mut geo[i], 0.0..=max, None, "%", 0);
         }
         widgets::footer(ui, |ui| {
             if widgets::primary(ui, Icon::Check, "Add block").clicked() {
@@ -1950,7 +1952,7 @@ fn preview_dialog(ctx: &egui::Context, app: &mut App, s: &mut PreviewState) -> b
     let screen = ctx.content_rect();
     let mut close = false;
     let mut nav: i64 = 0;
-    egui::Modal::new(Id::unique("preview"))
+    let preview = egui::Modal::new(Id::unique("preview"))
         .frame(Frame::new().fill(p.canvas).corner_radius(CornerRadius::same(14)).inner_margin(Margin::same(12)))
         .backdrop_color(Color32::from_black_alpha(190))
         .show(ctx, |ui| {
@@ -1996,10 +1998,8 @@ fn preview_dialog(ctx: &egui::Context, app: &mut App, s: &mut PreviewState) -> b
                 }
             });
         });
+    close |= dismissed(ctx, Id::unique("preview"), &preview);
     ctx.input(|i| {
-        if i.key_pressed(egui::Key::Escape) {
-            close = true;
-        }
         if i.key_pressed(egui::Key::ArrowRight) {
             nav = 1;
         }
@@ -2278,92 +2278,7 @@ fn review_dialog(ctx: &egui::Context, app: &mut App, s: &mut ReviewState) -> boo
 }
 
 // -------------------------------------------------------------------------------------------------------
-// Guide, about, shortcuts, update
-
-const GUIDE: [(Icon, &str, &str, Mode); 8] = [
-    (Icon::Wand, "Welcome to PDF Studio", "This quick tour shows where everything is. Use Next or the arrow keys to move along; press F1 any time to see it again.", Mode::Home),
-    (Icon::Menu, "Move around with the sidebar", "Overview, Page workspace, Edit PDF, Convert files, Recent sources and Settings live in the sidebar. Ctrl+1 … Ctrl+5 jump between them.", Mode::Home),
-    (
-        Icon::FolderOpen,
-        "Open your files",
-        "Choose Open documents (Ctrl+O) or drag files anywhere into the window. PDFs, images (PNG, JPG, WebP, BMP, GIF, TIFF) and Word files are supported, and you can mix several.",
-        Mode::Home,
-    ),
-    (Icon::Grid, "Pick a common task", "The cards on Overview start the most common jobs: editing, merging, converting, compressing and photo tools.", Mode::Home),
-    (
-        Icon::Layers,
-        "Arrange pages",
-        "In the page workspace click a page to select it, Ctrl-click for several, Shift-click for a range, and drag to reorder. The toolbar rotates, duplicates, deletes and adds text or blank pages.",
-        Mode::Workspace,
-    ),
-    (
-        Icon::FilePen,
-        "Edit PDF content",
-        "Edit PDF opens in its own tab. Click existing text to change it, move or delete existing images, add text, images and signatures, highlight, draw and stamp — then Save As.",
-        Mode::Workspace,
-    ),
-    (
-        Icon::Download,
-        "Export when you're ready",
-        "Merge & export PDF (Ctrl+S) saves the pages in order with paper size, watermark, page numbers, optimization and optional AES-256 password protection.",
-        Mode::Workspace,
-    ),
-    (Icon::Wand, "Convert and split", "Convert files turns PDFs into Word or images, Word and images into PDFs, splits documents and converts photo formats.", Mode::Convert),
-];
-
-fn guide_dialog(ctx: &egui::Context, app: &mut App, step: &mut usize) -> bool {
-    let p = pal();
-    let (icon, title, body, mode) = GUIDE[*step];
-    if app.mode != mode && !matches!(app.mode, Mode::Edit | Mode::Photo) {
-        app.set_mode(mode);
-    }
-    let mut finish = false;
-    let mut hide = app.prefs.hide_guide;
-    let (_, close) = dialog(ctx, "guide", &format!("Step {} of {}", *step + 1, GUIDE.len()), title, 500.0, |ui| {
-        ui.horizontal_top(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
-            ui.painter().rect_filled(rect, CornerRadius::same(16), p.accent_soft);
-            icons::paint(ui.painter(), rect.shrink(14.0), icon, p.accent_text);
-            ui.add(egui::Label::new(RichText::new(body).size(13.5)).wrap());
-        });
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            for i in 0..GUIDE.len() {
-                let (r, _) = ui.allocate_exact_size(vec2(if i == *step { 22.0 } else { 8.0 }, 8.0), Sense::hover());
-                ui.painter().rect_filled(r, CornerRadius::same(4), if i == *step { p.accent } else { p.border });
-            }
-        });
-        ui.add_space(6.0);
-        widgets::check_row(ui, &mut hide, "Don't show the tour at startup", "");
-        widgets::footer(ui, |ui| {
-            let last = *step + 1 == GUIDE.len();
-            if widgets::primary(ui, if last { Icon::Check } else { Icon::ChevronRight }, if last { "Finish" } else { "Next" }).clicked() || ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
-                if last {
-                    finish = true;
-                } else {
-                    *step += 1;
-                }
-            }
-            if *step > 0 && (widgets::plain(ui, "Back").clicked() || ui.input(|i| i.key_pressed(egui::Key::ArrowLeft))) {
-                *step -= 1;
-            }
-            if widgets::button_ex(ui, None, "Skip tour", Kind::Ghost, true).clicked() {
-                finish = true;
-            }
-        });
-    });
-    if hide != app.prefs.hide_guide {
-        app.prefs.hide_guide = hide;
-        app.save_prefs();
-    }
-    if finish || close {
-        if app.mode != Mode::Edit && app.mode != Mode::Photo {
-            app.set_mode(Mode::Home);
-        }
-        return false;
-    }
-    true
-}
+// About, shortcuts, update
 
 fn about_dialog(ctx: &egui::Context, app: &mut App) -> bool {
     let p = pal();
@@ -2371,6 +2286,7 @@ fn about_dialog(ctx: &egui::Context, app: &mut App) -> bool {
     let (_, close) = dialog(ctx, "about", "", "About PDF Studio", 560.0, |ui| {
         ui.horizontal(|ui| {
             ui.add(egui::Image::new(&app.logos.app).fit_to_exact_size(Vec2::splat(64.0)));
+            ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.label(RichText::new("PDF Studio").font(theme::bold(22.0)));
                 widgets::weak(ui, format!("Version {} · Rust edition for Windows", env!("CARGO_PKG_VERSION")));
@@ -2404,11 +2320,6 @@ fn about_dialog(ctx: &egui::Context, app: &mut App) -> bool {
                     ui.label(RichText::new("Jessie Albert Regualos").font(egui::FontId::new(20.0, egui::FontFamily::Name(theme::PDF_SERIF.into()))).italics().color(p.accent_text));
                     widgets::small(ui, "IT · Robinsons Supermarket Corporation, Cagayan de Oro");
                 });
-                widgets::right_row(ui, |ui| {
-                    let logo = if app.dark { &app.logos.itrs_dark } else { &app.logos.itrs_light };
-                    let size = logo.size_vec2();
-                    ui.add(egui::Image::new(logo).fit_to_exact_size(vec2(90.0, 90.0 * size.y / size.x.max(1.0))));
-                });
             });
         });
         widgets::footer(ui, |ui| {
@@ -2425,7 +2336,7 @@ fn about_dialog(ctx: &egui::Context, app: &mut App) -> bool {
 }
 
 fn shortcuts_dialog(ctx: &egui::Context) -> bool {
-    let groups: [(&str, &[(&str, &str)]); 3] = [
+    let groups: [(&str, &[(&str, &str)]); 4] = [
         (
             "Everywhere",
             &[("Ctrl+O", "Open documents"), ("Ctrl+1 – 5", "Overview, Workspace, Convert, Recent, Settings"), ("Ctrl+B", "Show or collapse the sidebar"), ("F1", "Quick tour"), ("Esc", "Close dialog / clear selection")],
@@ -2452,21 +2363,29 @@ fn shortcuts_dialog(ctx: &egui::Context) -> bool {
         (
             "Edit PDF",
             &[
-                ("V / T / I", "Edit, Add text, Add image"),
+                ("V / H / T / I", "Edit, Hand, Add text, Add image"),
+                ("Space + drag", "Scroll the pages"),
+                ("Enter / Esc", "Edit the selected text / done"),
+                ("Ctrl+B / Ctrl+I", "Bold / italic"),
+                ("Ctrl+F", "Find and replace"),
                 ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
-                ("Ctrl+S", "Save as"),
-                ("Ctrl+D", "Duplicate item"),
-                ("Delete", "Delete item"),
+                ("Ctrl+S / Ctrl+Shift+S", "Save the copy / save as"),
+                ("Ctrl+C / X / V / D", "Copy, cut, paste, duplicate"),
+                ("Ctrl+A / Delete", "Select all / delete"),
                 ("Arrows", "Nudge (Shift = 10 pt)"),
-                ("Ctrl+Plus / Ctrl+Minus", "Zoom"),
+                ("Ctrl+Plus / Minus / 0", "Zoom in, out, fit page (or Ctrl+wheel)"),
                 ("PgUp / PgDn", "Previous / next page"),
             ],
+        ),
+        (
+            "Photo Editing",
+            &[("Ctrl+S", "Save the photo"), ("Ctrl+Z / Ctrl+Y", "Undo / redo"), ("Enter / Esc", "Finish cropping"), ("PgUp / PgDn", "Previous / next photo")],
         ),
     ];
     let (_, close) = dialog(ctx, "shortcuts", "", "Keyboard shortcuts", 560.0, |ui| {
         for (title, rows) in groups {
             widgets::section_label(ui, title);
-            egui::Grid::new(title).num_columns(2).spacing(vec2(18.0, 6.0)).show(ui, |ui| {
+            egui::Grid::new(title).num_columns(2).min_col_width(196.0).spacing(vec2(18.0, 6.0)).show(ui, |ui| {
                 for (keys, what) in rows {
                     widgets::keycap(ui, keys);
                     ui.label(*what);

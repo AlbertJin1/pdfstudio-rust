@@ -19,6 +19,7 @@
 *.key
 
 # Local environment and secrets
+monitor-key.txt
 .env
 .env.*
 !.env.example

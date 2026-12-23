@@ -84,7 +84,7 @@ impl SignatureDialog {
         let mut outcome = Outcome::Open;
         let frame = Frame::new().fill(p.surface).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius::same(16)).inner_margin(Margin::same(22));
         let id = Id::unique("signature-dialog");
-        let response = egui::Modal::new(id).area(super::modals::modal_area(ctx, id)).frame(frame).show(ctx, |ui| {
+        let response = egui::Modal::new(id).area(super::modals::modal_area(ctx, id)).frame(frame).backdrop_color(super::modals::backdrop(ctx, id, if p.dark { 150 } else { 90 })).show(ctx, |ui| {
             ui.set_width(560.0);
             ui.horizontal(|ui| {
                 widgets::title(ui, "Signature", 19.0);
@@ -122,7 +122,7 @@ impl SignatureDialog {
                                     if ui.add(egui::Image::new(&*texture).fit_to_exact_size(size * k).sense(Sense::click())).on_hover_text("Use this signature").clicked() {
                                         chosen = Some(s.image.clone());
                                     }
-                                    if ui.small_button("Delete").clicked() {
+                                    if widgets::icon_button_sized(ui, Icon::Trash, "Delete this signature", true, false, 26.0).clicked() {
                                         delete = Some(i);
                                     }
                                 });
@@ -163,7 +163,7 @@ impl SignatureDialog {
                         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Sign here with your mouse, pen or finger", egui::FontId::proportional(14.0), Color32::from_gray(160));
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("Clear").clicked() {
+                        if widgets::button_ex(ui, Some(Icon::Eraser), "Clear", Kind::Secondary, !self.strokes.is_empty()).clicked() {
                             self.strokes.clear();
                         }
                         color_choices(ui, &mut self.color);
@@ -245,7 +245,7 @@ impl SignatureDialog {
             }
         });
         super::modals::remember_height(ctx, id, &response.response);
-        if response.should_close() && matches!(outcome, Outcome::Open) {
+        if super::modals::dismissed(ctx, id, &response) && matches!(outcome, Outcome::Open) {
             outcome = Outcome::Cancel;
         }
         outcome

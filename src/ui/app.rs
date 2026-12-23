@@ -14,7 +14,7 @@ use super::modals::{self, Modal};
 use super::photo::PhotoEditor;
 use super::theme::{self, pal};
 use super::thumbs::Thumbs;
-use super::{shell, views, widgets};
+use super::{anim, shell, views, widgets};
 use crate::prefs::Prefs;
 use crate::services::history::History;
 use crate::services::monitor::{Command, Monitor};
@@ -66,6 +66,7 @@ pub enum ToastKind {
 pub struct Toast {
     pub text: String,
     pub kind: ToastKind,
+    pub born: Instant,
     pub until: Instant,
     pub action: Option<(String, PathBuf)>,
 }
@@ -126,22 +127,45 @@ impl Default for ExportSettings {
 }
 
 pub struct DragPages {
+    /// The grabbed page first, then the other selected pages in document order.
     pub ids: Vec<u64>,
     pub insert_at: Option<usize>,
+    /// Where inside the card the pointer took hold.
+    pub grab: Vec2,
+    /// Animated position of the landing gap.
+    pub gap: Option<egui::Pos2>,
+}
+
+/// Animation state of one page card, relative to the grid.
+pub struct CardMotion {
+    pub at: egui::Pos2,
+    pub born: f64,
+    /// Turn that is still settling after a rotation, in radians.
+    pub turn: f32,
+    pub rotation: Option<i32>,
 }
 
 pub struct Logos {
     pub app: TextureHandle,
     pub rsc_light: TextureHandle,
     pub rsc_dark: TextureHandle,
-    pub itrs_light: TextureHandle,
-    pub itrs_dark: TextureHandle,
 }
 
-fn texture_from_png(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
-    let image = image::load_from_memory(bytes).map(|i| i.to_rgba8()).unwrap_or_else(|_| image::RgbaImage::new(1, 1));
-    let color = egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw());
-    ctx.load_texture(name, color, egui::TextureOptions::LINEAR)
+/// Decodes in the background; the texture stays transparent until the picture is ready.
+/// `width` is about twice the size it is shown at: shrinking a large logo on the graphics card leaves jagged letters.
+fn texture_from_png(ctx: &egui::Context, name: &str, bytes: &'static [u8], width: u32) -> TextureHandle {
+    let options = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+    let texture = ctx.load_texture(name, egui::ColorImage::filled([1, 1], Color32::TRANSPARENT), options);
+    let (mut target, ctx) = (texture.clone(), ctx.clone());
+    std::thread::spawn(move || {
+        if let Ok(image) = image::load_from_memory(bytes) {
+            let height = (image.height() as f32 * width as f32 / image.width() as f32).round() as u32;
+            let image = image.resize_exact(width, height, image::imageops::FilterType::Lanczos3).to_rgba8();
+            target.set(egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw()), options);
+            ctx.request_repaint();
+        }
+    });
+    texture
 }
 
 pub struct App {
@@ -161,6 +185,8 @@ pub struct App {
     pub settings_tab: SettingsTab,
     pub passwords: VecDeque<PendingPassword>,
     pub drag: Option<DragPages>,
+    pub cards: std::collections::HashMap<u64, CardMotion>,
+    pub add_tile: Option<egui::Pos2>,
     pub logos: Logos,
     pub export: ExportSettings,
     pub search_focus: bool,
@@ -171,29 +197,44 @@ pub struct App {
     /// Page the grid should scroll into view (keyboard navigation, sidebar documents).
     pub scroll_to_page: Option<u64>,
     pub allow_close: bool,
+    /// Native handle of the main window.
+    window: isize,
+    /// The window has been dismissed; only the clean-up is left.
+    closing: bool,
+    engine: std::sync::mpsc::Receiver<Option<String>>,
+    /// When the splash handed over and the interface played its entrance.
+    entrance: Option<Instant>,
     pub started: Instant,
     guide_checked: bool,
     review_prompted: bool,
     update_prompted: Option<String>,
     #[cfg(feature = "uidriver")]
     pub driver: Option<super::driver::Driver>,
-    last_theme: Option<(bool, crate::prefs::Accent, crate::prefs::FontScale, crate::prefs::Density, bool, bool)>,
+    last_theme: Option<(bool, (crate::prefs::Accent, [u8; 3], crate::prefs::Tone, [u8; 3]), crate::prefs::FontScale, crate::prefs::Density, bool, bool)>,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = &cc.egui_ctx;
+        let window = super::splash::window_handle(cc);
+        super::splash::attach(window, ctx);
+        // Binding the PDF engine (and unpacking it on the very first start) happens while the window is prepared.
+        let (engine_tx, engine) = std::sync::mpsc::channel();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = engine_tx.send(crate::engine::pdfium().err().map(|e| e.to_string()));
+            super::splash::ready();
+            repaint.request_repaint();
+        });
         egui_extras::install_image_loaders(ctx);
         theme::install_fonts(ctx);
         let prefs = Prefs::load();
         let dark = theme::is_dark(&prefs, ctx);
         theme::apply(ctx, &prefs, dark);
         let logos = Logos {
-            app: texture_from_png(ctx, "logo", include_bytes!("../../assets/pdf-studio-256.png")),
-            rsc_light: texture_from_png(ctx, "rsc", include_bytes!("../../assets/rsc-logo.png")),
-            rsc_dark: texture_from_png(ctx, "rsc-dark", include_bytes!("../../assets/rsc-logo-dark.png")),
-            itrs_light: texture_from_png(ctx, "itrs", include_bytes!("../../assets/itrs-dark.png")),
-            itrs_dark: texture_from_png(ctx, "itrs-dark", include_bytes!("../../assets/itrs-white.png")),
+            app: texture_from_png(ctx, "logo", include_bytes!("../../assets/pdf-studio-256.png"), 128),
+            rsc_light: texture_from_png(ctx, "rsc", include_bytes!("../../assets/rsc-logo.png"), 316),
+            rsc_dark: texture_from_png(ctx, "rsc-dark", include_bytes!("../../assets/rsc-logo-dark.png"), 316),
         };
         let mut app = Self {
             prefs,
@@ -212,6 +253,8 @@ impl App {
             settings_tab: SettingsTab::Appearance,
             passwords: VecDeque::new(),
             drag: None,
+            cards: Default::default(),
+            add_tile: None,
             logos,
             export: ExportSettings::default(),
             search_focus: false,
@@ -219,6 +262,10 @@ impl App {
             range_cursor: None,
             scroll_to_page: None,
             allow_close: false,
+            window,
+            closing: false,
+            engine,
+            entrance: None,
             started: Instant::now(),
             guide_checked: false,
             review_prompted: false,
@@ -227,32 +274,34 @@ impl App {
             driver: super::driver::Driver::from_env().inspect(|_| super::driver::Driver::heartbeat(cc.egui_ctx.clone())),
             last_theme: None,
         };
-        if !crate::engine::is_available() {
-            let error = crate::engine::pdfium().err().map(|e| e.to_string()).unwrap_or_default();
-            app.notify(format!("The PDF engine could not start: {error}"), ToastKind::Error);
-        }
-        // Files passed on the command line ("Open with PDF Studio"). `--photo` opens images in Photo Editing,
-        // `--edit` opens a PDF in Edit PDF.
+        crate::instance::window(window, ctx);
         let raw: Vec<String> = std::env::args().skip(1).collect();
+        app.open_arguments(ctx, &raw);
+        super::splash::stage(2);
+        app
+    }
+
+    /// Files passed on the command line ("Open with PDF Studio"). `--photo` opens images in Photo Editing,
+    /// `--edit` opens a PDF in Edit PDF.
+    fn open_arguments(&mut self, ctx: &egui::Context, raw: &[String]) {
         let photo_mode = raw.iter().any(|a| a == "--photo");
         let edit_mode = raw.iter().any(|a| a == "--edit");
         let args: Vec<PathBuf> = raw.iter().filter(|a| !a.starts_with("--")).map(PathBuf::from).filter(|p| p.is_file()).collect();
         if photo_mode {
-            let mut photo = PhotoEditor::default();
+            let mut photo = self.photo.take().unwrap_or_default();
             photo.add_paths(&args);
-            app.photo = Some(Box::new(photo));
-            app.mode = Mode::Photo;
+            self.photo = Some(photo);
+            self.mode = Mode::Photo;
         } else if edit_mode {
-            if let Some(path) = args.first() {
-                if let Ok(bytes) = std::fs::read(path) {
-                    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    app.load_editor(ctx, name, Some(path.clone()), Arc::new(bytes), None);
-                }
+            if let Some(path) = args.first()
+                && let Ok(bytes) = std::fs::read(path)
+            {
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                self.open_in_editor(ctx, name, Some(path.clone()), Arc::new(bytes), None);
             }
         } else if !args.is_empty() {
-            app.import_paths(ctx, args);
+            self.import_paths(ctx, args);
         }
-        app
     }
 
     // ---------------------------------------------------------------------------------------------------
@@ -265,7 +314,7 @@ impl App {
             _ => 4,
         };
         self.toasts.retain(|t| t.text != text);
-        self.toasts.push(Toast { text, kind, until: Instant::now() + Duration::from_secs(secs), action: None });
+        self.toasts.push(Toast { text, kind, born: Instant::now(), until: Instant::now() + Duration::from_secs(secs), action: None });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
@@ -273,7 +322,10 @@ impl App {
 
     /// Success toast with an "Open" action for a produced file or folder.
     pub fn notify_saved(&mut self, text: impl Into<String>, path: PathBuf) {
-        self.toasts.push(Toast { text: text.into(), kind: ToastKind::Success, until: Instant::now() + Duration::from_secs(7), action: Some(("Show".into(), path)) });
+        // The name says enough; "Show" opens the folder.
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let text = text.into().replace(&path.display().to_string(), &name);
+        self.toasts.push(Toast { text, kind: ToastKind::Success, born: Instant::now(), until: Instant::now() + Duration::from_secs(7), action: Some(("Show".into(), path)) });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
@@ -513,7 +565,7 @@ impl App {
             self.pick_files(ctx, PickKind::Any);
         }
         if pressed(Key::F1, Modifiers::NONE) {
-            self.modal = Some(Modal::Guide(0));
+            self.modal = Some(Modal::Guide(super::tour::Tour::new(0)));
         }
         if matches!(self.mode, Mode::Edit | Mode::Photo) {
             return;
@@ -702,9 +754,22 @@ impl App {
                 let (icon, color) = match toast.kind {
                     ToastKind::Success => (Icon::Check, p.success),
                     ToastKind::Error => (Icon::Alert, p.danger),
-                    ToastKind::Info => (Icon::Info, p.accent),
+                    ToastKind::Info => (Icon::Info, p.accent_text),
                 };
+                // Slides in from the edge, and out again shortly before it expires.
+                const MOVE: f32 = 0.24;
+                let age = now.duration_since(toast.born).as_secs_f32() / MOVE;
+                let left = toast.until.duration_since(now).as_secs_f32() / MOVE;
+                let k = if anim::enabled() { anim::ease_out(age.min(left)) } else { 1.0 };
+                if k < 1.0 {
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(Duration::from_secs_f32(((left - 1.0) * MOVE).max(0.01)));
+                }
+                ui.scope(|ui| {
+                ui.multiply_opacity(k);
                 Frame::new()
+                    .outer_margin(Margin { left: (46.0 * (1.0 - k)) as i8, right: -(46.0 * (1.0 - k)) as i8, ..Margin::ZERO })
                     .fill(p.surface)
                     .stroke(Stroke::new(1.0, p.border))
                     .corner_radius(CornerRadius::same(12))
@@ -714,7 +779,10 @@ impl App {
                         ui.set_width(356.0);
                         ui.horizontal_top(|ui| {
                             icons::icon(ui, icon, 18.0, color);
-                            ui.add(egui::Label::new(RichText::new(&toast.text).size(13.0)).wrap());
+                            // The buttons keep their room, however long the text is.
+                            let room = if toast.action.is_some() { 84.0 } else { 34.0 };
+                            let galley = ui.painter().layout(toast.text.clone(), egui::FontId::proportional(13.0), p.text, (ui.available_width() - room).max(80.0));
+                            ui.label(galley);
                             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                 if widgets::icon_button_sized(ui, Icon::Close, "", true, false, 20.0).clicked() {
                                     dismiss = Some(i);
@@ -727,30 +795,34 @@ impl App {
                             });
                         });
                     });
+                });
                 ui.add_space(6.0);
             }
         });
-        if let Some(i) = dismiss {
-            self.toasts.remove(i);
+        if let Some(toast) = dismiss.and_then(|i| self.toasts.get_mut(i)) {
+            toast.until = toast.until.min(now + Duration::from_millis(240));
         }
         if let Some(path) = reveal {
             crate::util::reveal(&path);
         }
-        ctx.request_repaint_after(Duration::from_millis(500));
     }
 
     fn loading_overlay(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.job else { return };
         let p = pal();
         let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("loading-overlay")).fixed_pos(screen.min).order(egui::Order::Foreground).show(ctx, |ui| {
+        // Quick jobs are over before the card has faded in, so they never flash.
+        let shown = if anim::enabled() { anim::ease_in_out((job.started.elapsed().as_secs_f32() - 0.12) / 0.2) } else { 1.0 };
+        egui::Area::new(egui::Id::unique("loading-overlay")).fixed_pos(screen.min).order(egui::Order::Foreground).fade_in(false).show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
+            ui.multiply_opacity(shown);
             ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(if p.dark { 130 } else { 70 }));
-            let card = Rect::from_center_size(rect.center(), vec2(360.0, 128.0));
+            let card = Rect::from_center_size(rect.center() + vec2(0.0, 12.0 * (1.0 - shown)), vec2(360.0, 128.0));
+            ui.painter().add(egui::Shadow { offset: [0, 14], blur: 36, spread: 0, color: Color32::from_black_alpha(70) }.as_shape(card, CornerRadius::same(16)));
             ui.painter().rect(card, CornerRadius::same(16), p.surface, Stroke::new(1.0, p.border), StrokeKind::Inside);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(card.shrink(20.0)));
             child.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(26.0).color(p.accent));
+                ui.add(egui::Spinner::new().size(26.0).color(p.accent_text));
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.label(RichText::new(&job.title).font(theme::bold(14.5)));
@@ -771,7 +843,7 @@ impl App {
             child.add_space(6.0);
             widgets::small(&mut child, format!("{:.0}s elapsed · files never leave this computer", job.started.elapsed().as_secs_f32()));
         });
-        ctx.request_repaint_after(Duration::from_millis(60));
+        ctx.request_repaint_after(Duration::from_millis(16));
     }
 
     fn drop_hint(&mut self, ctx: &egui::Context) {
@@ -782,7 +854,9 @@ impl App {
         let p = pal();
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("drop-hint")).fixed_pos(screen.min).order(egui::Order::Foreground).interactable(false).show(ctx, |ui| {
-            let rect = screen.shrink(14.0);
+            let t = anim::appear(ctx, egui::Id::unique("drop-hint-appear"), 0.18);
+            ui.multiply_opacity(t);
+            let rect = screen.shrink(14.0 + 14.0 * (1.0 - t));
             ui.painter().rect_filled(screen, CornerRadius::ZERO, p.bg.gamma_multiply(0.75));
             ui.painter().rect_filled(rect, CornerRadius::same(18), p.accent_soft.gamma_multiply(0.92));
             widgets::dashed_rect(ui, rect, p.accent);
@@ -849,10 +923,19 @@ impl App {
                 self.mode = Mode::Edit;
                 self.modal = Some(Modal::Confirm(modals::ConfirmState::quit_unsaved()));
             } else {
-                self.monitor.shutdown();
+                self.dismiss();
             }
         } else if ctx.input(|i| i.viewport().close_requested()) {
-            self.monitor.shutdown();
+            self.dismiss();
+        }
+    }
+
+    /// Takes the window off the screen right away. Saving settings and telling the Monitor that the session
+    /// ended happen afterwards in `on_exit`, where a slow network can no longer be felt.
+    fn dismiss(&mut self) {
+        if !self.closing {
+            self.closing = true;
+            super::splash::dismiss(self.window, super::anim::enabled());
         }
     }
 
@@ -863,7 +946,7 @@ impl App {
         if !self.guide_checked && self.started.elapsed() > Duration::from_millis(900) {
             self.guide_checked = true;
             if !self.prefs.hide_guide {
-                self.modal = Some(Modal::Guide(0));
+                self.modal = Some(Modal::Guide(super::tour::Tour::new(0)));
                 return;
             }
         }
@@ -884,7 +967,7 @@ impl App {
 
     fn apply_theme(&mut self, ctx: &egui::Context) {
         let dark = theme::is_dark(&self.prefs, ctx);
-        let key = (dark, self.prefs.accent, self.prefs.font_scale, self.prefs.density, self.prefs.high_contrast, self.prefs.reduce_motion);
+        let key = (dark, (self.prefs.accent, self.prefs.accent_rgb(), self.prefs.tone, self.prefs.tone_rgb()), self.prefs.font_scale, self.prefs.density, self.prefs.high_contrast, self.prefs.reduce_motion);
         if self.last_theme != Some(key) {
             self.dark = dark;
             theme::apply(ctx, &self.prefs, dark);
@@ -909,7 +992,17 @@ impl eframe::App for App {
         self.apply_theme(&ctx);
         self.thumbs.poll(&ctx);
         self.poll_job();
+        for args in crate::instance::requests() {
+            self.open_arguments(&ctx, &args);
+        }
         self.handle_close(&ctx);
+        if let Ok(Some(error)) = self.engine.try_recv() {
+            self.notify(format!("The PDF engine could not start: {error}"), ToastKind::Error);
+        }
+        if self.entrance.is_none() && super::splash::revealed() {
+            self.entrance = Some(Instant::now());
+            self.started = Instant::now();
+        }
         if self.locked() {
             shell::title_bar(self, ui);
             self.lock_screen(&ctx);
@@ -950,13 +1043,16 @@ impl eframe::App for App {
             _ => {
                 shell::sidebar(self, ui);
                 shell::top_bar(self, ui);
-                egui::CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin { left: 28, right: 16, top: 22, bottom: 14 })).show(ui, |ui| match self.mode {
-                    Mode::Home => views::home(self, ui),
-                    Mode::Workspace => views::workspace(self, ui),
-                    Mode::Convert => views::convert(self, ui),
-                    Mode::History => views::history(self, ui),
-                    Mode::Settings => views::settings(self, ui),
-                    _ => {}
+                egui::CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin { left: 28, right: 16, top: 22, bottom: 14 })).show(ui, |ui| {
+                    // The key also changes when the splash hands over, which plays the entrance once more in view.
+                    anim::page(ui, (self.mode as usize, self.entrance.is_some()), |ui| match self.mode {
+                        Mode::Home => views::home(self, ui),
+                        Mode::Workspace => views::workspace(self, ui),
+                        Mode::Convert => views::convert(self, ui),
+                        Mode::History => views::history(self, ui),
+                        Mode::Settings => views::settings(self, ui),
+                        _ => {}
+                    })
                 });
             }
         }
@@ -980,5 +1076,6 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.prefs.save();
+        self.monitor.shutdown();
     }
 }

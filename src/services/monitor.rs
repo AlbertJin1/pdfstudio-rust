@@ -54,6 +54,7 @@ pub struct ReadyUpdate {
     pub version: String,
     pub notes: String,
     pub path: PathBuf,
+    pub sha256: String,
 }
 
 #[derive(Clone, Debug)]
@@ -99,6 +100,11 @@ impl Monitor {
             std::thread::spawn(move || {
                 while let Ok(cmd) = rx.recv() {
                     if let Command::Shutdown(done) = cmd {
+                        // Lets a scripted test stand in for a slow network.
+                        #[cfg(feature = "uidriver")]
+                        if let Some(ms) = std::env::var("PDFSTUDIO_SLOW_CLOSE").ok().and_then(|v| v.parse().ok()) {
+                            std::thread::sleep(Duration::from_millis(ms));
+                        }
                         let _ = done.send(());
                     }
                 }
@@ -541,7 +547,7 @@ impl Worker {
         let _ = std::fs::create_dir_all(&dir);
         let target = dir.join(format!("PDF-Studio-{latest_version}-Portable.exe"));
         if target.exists() && file_sha256(&target).as_deref() == Some(sha.as_str()) {
-            self.ready(&latest_version, &notes, target.clone());
+            self.ready(&latest_version, &notes, target.clone(), &sha);
             return Ok(UpdateStatus::Ready { version: latest_version, notes });
         }
         // Prefer the cached ZIP package when offered (smaller), falling back to the raw EXE.
@@ -572,12 +578,12 @@ impl Worker {
             let params = [("resource", "update".to_string()), ("action", "download".to_string()), ("app", APP_ID.to_string()), ("app_id", APP_ID.to_string()), ("version", latest_version.clone())];
             self.download(&params, &target, &sha, size, &latest_version)?;
         }
-        self.ready(&latest_version, &notes, target);
+        self.ready(&latest_version, &notes, target, &sha);
         Ok(UpdateStatus::Ready { version: latest_version, notes })
     }
 
-    fn ready(&self, version: &str, notes: &str, path: PathBuf) {
-        let ready = ReadyUpdate { version: version.to_string(), notes: notes.to_string(), path };
+    fn ready(&self, version: &str, notes: &str, path: PathBuf, sha256: &str) {
+        let ready = ReadyUpdate { version: version.to_string(), notes: notes.to_string(), path, sha256: sha256.to_string() };
         self.update(|s| s.ready = Some(ready));
     }
 
@@ -793,18 +799,8 @@ fn random_hex(bytes: usize) -> String {
     hex::encode(data)
 }
 
-fn file_sha256(path: &PathBuf) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    loop {
-        let n = file.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Some(hex::encode(hasher.finalize()))
+fn file_sha256(path: &std::path::Path) -> Option<String> {
+    crate::update::file_sha256(path).ok()
 }
 
 fn extract_entry(zip_path: &PathBuf, entry: &str, target: &PathBuf) -> Result<(), String> {
@@ -816,33 +812,9 @@ fn extract_entry(zip_path: &PathBuf, entry: &str, target: &PathBuf) -> Result<()
     Ok(())
 }
 
-/// Replaces the running portable EXE with the verified update and restarts (Windows): a small script waits
-/// for this process to exit, swaps the files (keeping a backup until the new copy starts) and relaunches.
+/// Installs a verified download over the running EXE and starts it.
 pub fn apply_update(ready: &ReadyUpdate) -> Result<(), String> {
-    let current = std::env::current_exe().map_err(|e| e.to_string())?;
-    if !ready.path.exists() {
-        return Err("The staged update file is missing. Check for updates again.".into());
-    }
-    #[cfg(windows)]
-    {
-        let script = crate::paths::data_dir().join("updates").join("apply-update.cmd");
-        let backup = current.with_extension("exe.old");
-        let pid = std::process::id();
-        let body = format!(
-            "@echo off\r\nsetlocal\r\n:wait\r\ntasklist /FI \"PID eq {pid}\" | find \"{pid}\" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\nmove /y \"{cur}\" \"{bak}\" >nul\r\ncopy /y \"{new}\" \"{cur}\" >nul || (move /y \"{bak}\" \"{cur}\" >nul & goto end)\r\nstart \"\" \"{cur}\"\r\ndel /q \"{new}\" >nul 2>&1\r\ntimeout /t 5 /nobreak >nul\r\ndel /q \"{bak}\" >nul 2>&1\r\n:end\r\ndel \"%~f0\"\r\n",
-            cur = current.display(),
-            bak = backup.display(),
-            new = ready.path.display()
-        );
-        std::fs::write(&script, body).map_err(|e| e.to_string())?;
-        crate::util::command("cmd").arg("/C").arg(&script).spawn().map_err(|e| format!("Could not start the updater: {e}"))?;
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = current;
-        Err("Automatic update installation is available in the Windows build.".into())
-    }
+    crate::update::install(&ready.path, &ready.sha256, &ready.version)
 }
 
 #[cfg(test)]

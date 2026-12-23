@@ -1,10 +1,13 @@
 //! PDF operations built on PDFium (rendering, composing, editing) and lopdf (low-level object rewriting).
 
+pub mod blocks;
 pub mod compose;
 pub mod compress;
 pub mod edit;
 pub mod geometry;
 pub mod images;
+pub mod ownfont;
+pub mod pages;
 pub mod render;
 pub mod secure;
 pub mod split;

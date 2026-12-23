@@ -114,6 +114,8 @@ fn pdf_to_word_modes() {
                 assert!(xml.contains("Limketkai"));
                 assert_eq!(report.tables, 1, "{report:?}");
                 assert!(report.images >= 1);
+                // The last page holds a single line of sideways text: text, not a picture.
+                assert_eq!(report.picture_pages, 0, "{report:?}");
             }
             WordMode::Layout => {
                 assert!(xml.contains("w:framePr"));
@@ -122,6 +124,53 @@ fn pdf_to_word_modes() {
             WordMode::Visual => assert_eq!(report.picture_pages, 3),
             _ => {}
         }
+    }
+}
+
+/// Every XML part of a Word file must be well formed; returns the document part.
+fn word_document(docx: &[u8]) -> String {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(docx)).unwrap();
+    let mut body = String::new();
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).unwrap();
+        let name = file.name().unwrap().to_string();
+        if !name.ends_with(".xml") && !name.ends_with(".rels") {
+            continue;
+        }
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut file, &mut xml).unwrap();
+        let mut reader = quick_xml::Reader::from_str(&xml);
+        while !matches!(reader.read_event().unwrap_or_else(|e| panic!("{name}: {e}")), quick_xml::events::Event::Eof) {}
+        if name == "word/document.xml" {
+            body = xml;
+        }
+    }
+    body
+}
+
+#[test]
+fn pdf_to_word_rebuilds_the_document() {
+    use pdfstudio::pdf::word_export::{WordOptions, convert};
+    let (docx, report) = convert(&read("article.pdf"), &WordOptions::default(), |_| {}).unwrap();
+    let xml = word_document(&docx);
+    let paragraph = |text: &str| {
+        let at = xml.find(text).unwrap_or_else(|| panic!("{text} is missing"));
+        let from = xml[..at].rfind("<w:p>").unwrap();
+        &xml[from..at]
+    };
+    assert_eq!(report.picture_pages, 0, "{report:?}");
+    assert!(paragraph("Annual maintenance review").contains("w:val=\"Heading1\""));
+    assert!(paragraph("Annual maintenance review").contains("<w:jc w:val=\"center\"/>"));
+    assert!(paragraph("Every branch received").contains("<w:jc w:val=\"both\"/>"));
+    assert!(paragraph("December 2026").contains("<w:jc w:val=\"right\"/>"));
+    assert!(paragraph("First bullet point").contains("<w:numPr>"));
+    assert!(paragraph("forty-two inspections").contains("<w:b/>"));
+    // Wrapped lines are one paragraph again, and columns stay apart.
+    assert!(xml.contains("were minor and were resolved on the same day, while three required replacement parts that had to be ordered"));
+    assert!(xml.contains("runs for a few lines so that the grouping has something to work with"));
+    assert!(xml.contains("w:fill=\"EE"), "the shaded note keeps its colour");
+    for cell in ["Harbour", "Replace fan"] {
+        assert!(xml[..xml.find(cell).unwrap()].rfind("<w:tc>").is_some());
     }
 }
 
@@ -141,25 +190,27 @@ fn edit_pdf_engine() {
     use pdfstudio::pdf::edit::*;
     let bytes = read("sample.pdf");
     let doc = pdfstudio::engine::load(&bytes, None).unwrap();
-    let page = doc.pages().get(0).unwrap();
-    let objects = extract_objects(&page);
-    drop(page);
     drop(doc);
-    let title = objects.iter().find(|o| matches!(&o.kind, ExistingKind::Text { text, .. } if text.contains("Quarterly"))).expect("title object");
-    let note = objects.iter().find(|o| matches!(&o.kind, ExistingKind::Text { text, .. } if text.contains("preliminary"))).expect("note object");
-    let image = objects.iter().find(|o| matches!(o.kind, ExistingKind::Image { .. })).expect("image object");
-    let ExistingKind::Text { size, color, .. } = title.kind.clone() else { panic!() };
+    let objects = read_page(&bytes, None, 0, 0).unwrap();
+    let with_text = |page: &PageObjects, needle: &str| page.objects.iter().find(|o| o.text().is_some_and(|t| t.rich.plain().contains(needle))).cloned();
+    let title = with_text(&objects, "Quarterly").expect("title object");
+    let note = with_text(&objects, "preliminary").expect("note object");
+    let image = objects.objects.iter().find(|o| matches!(o.kind, ExistingKind::Image { .. })).expect("image object");
+    let retitled = |text: &str| {
+        let mut change = title.text().unwrap().change();
+        change.rich.retype(text, None);
+        Some(change)
+    };
     let mut edits = vec![Vec::new(), Vec::new(), Vec::new()];
     let mut e = ObjEdit::new(title.index);
-    e.text = Some(TextChange { text: "Quarterly Store Results 2026".into(), size, color, bold: true, italic: false });
+    e.text = retitled("Quarterly Store Results 2026");
     edits[0].push(e);
     let mut d = ObjEdit::new(note.index);
     d.deleted = true;
     edits[0].push(d);
     let mut m = ObjEdit::new(image.index);
-    m.dx = 150.0;
-    m.dy = -40.0;
-    m.scale = 0.5;
+    let r = image.rect;
+    m.place = Some(Placement { rect: [r[0] + 150.0, r[1] - 40.0, r[2] * 0.5, r[3] * 0.5], turns: 0, flip_h: false, flip_v: false });
     edits[0].push(m);
     let mut items = vec![Vec::new(), Vec::new(), Vec::new()];
     let mut t = Item::new(ItemKind::Text, 72.0, 700.0, 300.0, 20.0);
@@ -215,25 +266,116 @@ fn edit_pdf_engine() {
     assert!(text.contains("APPROVED"));
     assert!(text.contains("Ñoño"), "{text}");
     // The moved image is now at the new location.
-    let doc = pdfstudio::engine::load(&out, None).unwrap();
-    let page = doc.pages().get(0).unwrap();
-    let after = extract_objects(&page);
-    let moved = after.iter().find(|o| matches!(o.kind, ExistingKind::Image { width: 1800, .. })).expect("image");
+    let after = read_page(&out, None, 0, 0).unwrap();
+    let moved = after.objects.iter().find(|o| matches!(o.kind, ExistingKind::Image { width: 1800, .. })).expect("image");
     assert!((moved.rect[0] - (image.rect[0] + 150.0)).abs() < 1.0, "{:?} vs {:?}", moved.rect, image.rect);
     assert!((moved.rect[2] - image.rect[2] * 0.5).abs() < 1.0);
 
     // In-place edit keeps the original font when glyphs exist.
-    let mut edits2 = vec![Vec::new()];
     let mut e2 = ObjEdit::new(title.index);
-    e2.text = Some(TextChange { text: "Quarterly Report".into(), size, color, bold: true, italic: false });
-    edits2[0].push(e2);
-    let out2 = save(&bytes, None, &edits2, &[], |_, _| {}).unwrap();
-    let doc2 = pdfstudio::engine::load(&out2, None).unwrap();
-    let objs = extract_objects(&doc2.pages().get(0).unwrap());
-    let edited = objs.iter().find(|o| matches!(&o.kind, ExistingKind::Text { text, .. } if text == "Quarterly Report")).expect("in-place edit");
-    if let ExistingKind::Text { font_name, .. } = &edited.kind {
-        assert!(font_name.contains("Helvetica"), "{font_name}");
+    e2.text = retitled("Quarterly Report");
+    let out2 = save(&bytes, None, &[vec![e2]], &[], |_, _| {}).unwrap();
+    let after = read_page(&out2, None, 0, 0).unwrap();
+    let edited = with_text(&after, "Quarterly Report").expect("in-place edit");
+    let label = after.font_label(&edited.text().unwrap().rich.style_at(0).unwrap());
+    assert!(label.contains("Helvetica"), "{label}");
+}
+
+/// What the editor shows (edits drawn in memory) is what ends up in the saved file, also on turned pages.
+#[test]
+fn saved_page_matches_the_editor() {
+    use pdfstudio::pdf::edit::*;
+    use pdfstudio::pdf::pages::PageSlot;
+    let bytes = read("sample.pdf");
+    for rotate in [0, 90] {
+        let source = pdfstudio::pdf::pages::arrange(&bytes, None, &[PageSlot::Keep { index: 0, rotate }]).unwrap();
+        let page = read_page(&bytes, None, 0, rotate).unwrap();
+        let mut edits = Vec::new();
+        for object in &page.objects {
+            let mut edit = ObjEdit::new(object.index);
+            match &object.kind {
+                ExistingKind::Text(block) => {
+                    let mut change = block.change();
+                    change.rich.restyle(0..4, |s| s.color = [200, 0, 0]);
+                    change.rich.retype(&format!("New {}", block.rich.text), None);
+                    edit.text = Some(change);
+                }
+                ExistingKind::Image { .. } => {
+                    let r = object.rect;
+                    edit.place = Some(Placement { rect: [r[0], r[1], r[3] * 0.5, r[2] * 0.5], turns: 1, flip_h: true, flip_v: false });
+                }
+                ExistingKind::Shape => edit.dy = 3.0,
+            }
+            edits.push(edit);
+        }
+        let shown = render_edited(&bytes, None, 0, rotate, &edits, 1.0).unwrap();
+        let out = save(&source, None, &[edits], &[], |_, _| {}).unwrap();
+        let saved = render_edited(&out, None, 0, 0, &[], 1.0).unwrap();
+        assert_eq!(shown.dimensions(), saved.dimensions());
+        let off = shown.pixels().zip(saved.pixels()).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 40)).count();
+        assert!(off < 60, "rotation {rotate}: {off} pixels differ");
     }
+}
+
+/// Installed fonts share glyphs between characters or lack some: everything typed has to arrive in the file.
+#[test]
+fn every_font_writes_common_characters() {
+    use pdfstudio::pdf::edit::*;
+    use pdfstudio::pdf::pages::{PageSlot, arrange};
+    let blank = arrange(&read("sample.pdf"), None, &[PageSlot::Blank { width: 600.0, height: 800.0 }]).unwrap();
+    let text = "₱1,250.00 well-known; x/y · 5 • “a” – it’s Ñ € µ";
+    for (font, bold) in FontChoice::all().into_iter().flat_map(|f| [(f, false), (f, true)]) {
+        let mut item = Item::new(ItemKind::Text, 20.0, 50.0, 0.0, 0.0);
+        (item.font, item.bold, item.size, item.text) = (font, bold, 8.0, text.into());
+        item.fit_text();
+        let out = save(&blank, None, &[vec![]], &[vec![item]], |_, _| {}).unwrap();
+        let written = pdfstudio::pdf::word_export::plain_text(&out).unwrap();
+        let missing: String = text.chars().filter(|c| !written.contains(*c)).collect();
+        assert!(missing.is_empty(), "{}: {missing:?} missing in {written:?}", font.label());
+    }
+}
+
+#[test]
+fn long_paragraphs_rewrap() {
+    use pdfstudio::pdf::blocks::{TextAlign, layout};
+    use pdfstudio::pdf::edit::*;
+    let mut item = Item::new(ItemKind::Text, 72.0, 72.0, 200.0, 20.0);
+    item.wrap = true;
+    item.text = "The quick brown fox jumps over the lazy dog and keeps running until the evening".into();
+    item.align = TextAlign::Justify;
+    item.fit_text();
+    let empty = PageObjects::default();
+    let lines = layout(&empty, &item.block(), &item.block().change());
+    assert!(lines.len() > 2 && lines.iter().all(|l| l.width <= 200.5), "{lines:?}");
+    assert!((lines[0].width - 200.0).abs() < 0.5, "justified");
+    assert!(lines.last().unwrap().width < 199.0, "the last line stays short");
+    let tall = item.h;
+    item.w = 400.0;
+    item.fit_text();
+    assert!(item.h < tall);
+}
+
+#[test]
+fn pages_are_rearranged_inserted_and_extracted() {
+    use pdfstudio::pdf::pages::*;
+    let bytes = read("sample.pdf");
+    let sizes = |b: &[u8]| -> Vec<(i32, i32)> {
+        let doc = pdfstudio::engine::load(b, None).unwrap();
+        doc.pages().iter().map(|p| (p.width().value.round() as i32, p.height().value.round() as i32)).collect()
+    };
+    let before = sizes(&bytes);
+    let plan = [PageSlot::Keep { index: 1, rotate: 90 }, PageSlot::Blank { width: 300.0, height: 400.0 }, PageSlot::keep(0), PageSlot::keep(0)];
+    let out = arrange(&bytes, None, &plan).unwrap();
+    assert_eq!(sizes(&out), vec![(before[1].1, before[1].0), (300, 400), before[0], before[0]]);
+    // The two copies are independent pages.
+    let mut edit = pdfstudio::pdf::edit::ObjEdit::new(pdfstudio::pdf::edit::read_page(&out, None, 2, 0).unwrap().objects[0].index);
+    edit.deleted = true;
+    let edited = pdfstudio::pdf::edit::save(&out, None, &[vec![], vec![], vec![edit], vec![]], &[], |_, _| {}).unwrap();
+    let count = |page| pdfstudio::pdf::edit::read_page(&edited, None, page, 0).unwrap().objects.len();
+    assert_eq!(count(2) + 1, count(3));
+    let (joined, added) = append(&bytes, None, &out, None).unwrap();
+    assert_eq!((added, sizes(&joined).len()), (4, before.len() + 4));
+    assert_eq!(sizes(&extract(&joined, None, &[1, before.len() + 1]).unwrap()), vec![before[1], (300, 400)]);
 }
 
 #[test]
