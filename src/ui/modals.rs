@@ -2349,7 +2349,10 @@ fn shortcuts_dialog(ctx: &egui::Context) -> bool {
                 ("Ctrl+wheel / Ctrl+0", "Zoom / fit into the window"),
                 ("Space + drag", "Move the view"),
                 ("Ctrl+E", "Export"),
-                ("F5", "Present (Esc ends, B black, S notes)"),
+                ("F6", "See all slides"),
+                ("F5 / Shift+F5", "Present from this slide / from the first"),
+                ("Ctrl+F5 / Alt+F5", "Present in the window / with notes"),
+                ("While presenting", "D pen, L laser, E eraser, G all slides, B black, S notes"),
             ],
         ),
         (

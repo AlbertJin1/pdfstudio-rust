@@ -7,8 +7,10 @@ mod inspect;
 mod paint;
 mod panels;
 mod present;
+mod sorter;
 mod start;
 mod strip;
+mod styles;
 pub mod tools;
 mod typing;
 
@@ -99,6 +101,15 @@ pub struct Designer {
     strip_drag: Option<(usize, f32)>,
     start: start::Start,
     present: Option<present::Present>,
+    /// The slide playing once in the editor.
+    preview: Option<present::Preview>,
+    /// Lines drawn while presenting, by slide, until it is decided whether to keep them.
+    kept: Option<Vec<(usize, Vec<Item>)>>,
+    /// All slides are shown at once, with the chosen ones.
+    sorter: Option<sorter::Sorter>,
+    /// Pictures for the screen of the speaker.
+    console: paint::Paint,
+    wheeled: f64,
     components: Option<Vec<library::Entry>>,
     my_templates: Option<Vec<library::Entry>>,
     /// Component whose name is being written.
@@ -167,6 +178,11 @@ impl Default for Designer {
             strip_drag: None,
             start: Default::default(),
             present: None,
+            preview: None,
+            kept: None,
+            sorter: None,
+            console: Default::default(),
+            wheeled: -1000.0,
             components: None,
             my_templates: None,
             keep_ratio: true,
@@ -192,7 +208,12 @@ impl Designer {
         self.design.as_ref().map(|d| d.name.clone()).unwrap_or_else(|| "Design Studio".into())
     }
 
+    /// Presenting on the whole of the app's window, so that nothing else is shown.
     pub fn presenting(&self) -> bool {
+        self.present.as_ref().is_some_and(|p| p.whole())
+    }
+
+    pub fn showing(&self) -> bool {
         self.present.is_some()
     }
 
@@ -201,7 +222,7 @@ impl Designer {
     pub fn describe(&self) -> String {
         let Some(d) = &self.design else { return "design: start screen".into() };
         let layers: Vec<String> = self.slide().items.iter().map(|i| format!("{}{}({:.0},{:.0} {:.0}x{:.0} @{:.0}{})", if self.selection.contains(&i.id) { "*" } else { "" }, i.label().chars().take(18).collect::<String>(), i.x, i.y, i.w, i.h, i.angle, if i.group.is_some() { " g" } else { "" })).collect();
-        format!("design: \"{}\" slide {}/{} undo={} saved={} typing={} zoom={:.2} {:?}: {}", d.name, self.page + 1, d.slides.len(), self.undo.len(), self.changes == self.saved, self.typing.is_some(), self.view.scale, d.size, layers.join(" | "))
+        format!("design: \"{}\" present={} slide {}/{} undo={} saved={} typing={} zoom={:.2} {:?}: {}", d.name, self.present.as_ref().map(|p| p.describe()).unwrap_or_default(), self.page + 1, d.slides.len(), self.undo.len(), self.changes == self.saved, self.typing.is_some(), self.view.scale, d.size, layers.join(" | "))
     }
 
     fn d(&self) -> &Design {
@@ -897,12 +918,22 @@ impl Designer {
             ctx.request_repaint();
             return;
         }
+        if self.sorter.is_some() {
+            self.sorter_screen(ui);
+            self.renumber();
+            let (down, now) = ctx.input(|i| (i.pointer.any_down(), i.time));
+            self.remember(down, now);
+            self.paint_art(&ctx);
+            self.autosave(&ctx, app);
+            return;
+        }
         self.rail(ui);
         self.left_panel(ui, app);
         self.right_panel(ui, app);
         self.slide_strip(ui, app);
         egui::CentralPanel::default().frame(Frame::new().fill(pal().canvas)).show(ui, |ui| self.canvas(ui, app));
         self.carry_ghost(&ctx);
+        self.ask_about_lines(&ctx);
         let (down, now) = ctx.input(|i| (i.pointer.any_down(), i.time));
         let typed = self.typing.as_ref().is_some_and(|t| now - t.typed < 0.9);
         if typed {
@@ -958,12 +989,20 @@ impl Designer {
                     if widgets::button_ex(ui, Some(Icon::Download), "Export", Button::Primary, true).on_hover_text("Save as PDF, PowerPoint, pictures or a design file (Ctrl+E)").clicked() {
                         self.export(app);
                     }
-                    if widgets::button_ex(ui, Some(Icon::Play), "Present", Button::Secondary, true).on_hover_text("Show the slides on the whole screen (F5)").clicked() {
-                        self.start_presenting(&ctx);
-                    }
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let ways = widgets::icon_button_sized(ui, Icon::ChevronDown, "Other ways to present", true, false, 28.0);
+                        egui::Popup::menu(&ways).show(|ui| self.present_menu(ui));
+                        if widgets::button_ex(ui, Some(Icon::Play), "Present", Button::Secondary, true).on_hover_text("Show the slides on the whole screen (F5)").clicked() {
+                            self.start_presenting(&ctx, present::Way::Screen, false);
+                        }
+                    });
                     let more = widgets::button_ex(ui, Some(Icon::Wand), "Tools", Button::Secondary, true).on_hover_text("Find and replace, slides from a list, slide numbers, QR codes");
                     egui::Popup::menu(&more).show(|ui| self.tools_menu(ui, app));
                     ui.add_space(8.0);
+                    if widgets::icon_button(ui, Icon::Grid, "See all slides (F6)", true).clicked() {
+                        self.sort_slides(self.sorter.is_none());
+                    }
                     if widgets::icon_button(ui, Icon::Fit, "Fit the slide into the window (Ctrl+0)", true).clicked() {
                         self.view.fit();
                     }
@@ -990,8 +1029,13 @@ impl Designer {
         let now = ctx.input(|i| i.time);
         let hit = |key: Key, mods: Modifiers| ctx.input_mut(|i| i.consume_key(mods, key));
         let (ctrl, shift, none) = (Modifiers::COMMAND, Modifiers::SHIFT, Modifiers::NONE);
-        if hit(Key::F5, none) {
-            return self.start_presenting(ctx);
+        for (mods, way, first) in [(shift, present::Way::Screen, true), (ctrl, present::Way::Window, false), (Modifiers::ALT, present::Way::Speaker, false), (none, present::Way::Screen, false)] {
+            if hit(Key::F5, mods) {
+                return self.start_presenting(ctx, way, first);
+            }
+        }
+        if hit(Key::F6, none) {
+            return self.sort_slides(self.sorter.is_none());
         }
         if hit(Key::E, ctrl) {
             return self.export(app);
@@ -1021,7 +1065,8 @@ impl Designer {
         if hit(Key::Z, ctrl) {
             self.step(true, now);
         }
-        if self.typing.is_some() {
+        // The view of all slides has keys of its own.
+        if self.typing.is_some() || self.sorter.is_some() {
             return;
         }
         if hit(Key::C, ctrl | Modifiers::ALT) {

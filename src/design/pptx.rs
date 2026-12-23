@@ -9,7 +9,7 @@ use anyhow::Result;
 use super::render::{self, Op};
 use super::shape::{Path, Seg, ShapeKind};
 use super::text::{Align, Effect, List, Style, Text, VAlign};
-use super::{Border, Dash, Design, Fill, Item, Kind, P, Rgb, Shadow, Slide, Tip, Transition};
+use super::{Border, Dash, Design, Fill, Item, Kind, P, Pattern, Rgb, Shadow, Slide, Tip, Transition, Way};
 
 const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 const NS: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"";
@@ -55,6 +55,11 @@ fn fill(f: &Fill, alpha: f32) -> String {
             let stop = |pos: u32, c: Rgb| format!("<a:gs pos=\"{pos}\">{}</a:gs>", solid(c, alpha).replace("<a:solidFill>", "").replace("</a:solidFill>", ""));
             let way = if radial { "<a:path path=\"circle\"><a:fillToRect l=\"50000\" t=\"50000\" r=\"50000\" b=\"50000\"/></a:path>".to_string() } else { format!("<a:lin ang=\"{}\" scaled=\"0\"/>", (angle.rem_euclid(360.0) * 60000.0) as i64) };
             format!("<a:gradFill rotWithShape=\"1\"><a:gsLst>{}{}</a:gsLst>{way}</a:gradFill>", stop(0, from), stop(100000, to))
+        }
+        Fill::Pattern { pattern, ink, paper, .. } => {
+            let name = Pattern::ALL.iter().find(|p| p.0 == pattern).map(|p| p.2).unwrap_or("pct20");
+            let part = |c: Rgb| solid(c, alpha).replace("<a:solidFill>", "").replace("</a:solidFill>", "");
+            format!("<a:pattFill prst=\"{name}\"><a:fgClr>{}</a:fgClr><a:bgClr>{}</a:bgClr></a:pattFill>", part(ink), part(paper))
         }
     }
 }
@@ -261,6 +266,33 @@ impl Part<'_> {
         Ok(Some(self.rel("image", target, false)))
     }
 
+    /// Fill of a box. The patterns of PowerPoint are tiny and few, so ours go along as a picture of the box; a note in
+    /// it tells which pattern it was, for when the file is opened here again.
+    fn filled(&mut self, f: &Fill, w: f32, h: f32, alpha: f32) -> Result<String> {
+        let Fill::Pattern { pattern, ink, paper, size } = *f else { return Ok(fill(f, alpha)) };
+        let key = format!("{f:?} {w:.1} {h:.1}");
+        if !self.media.contains_key(&key) {
+            let whole = Item::new(0.0, 0.0, w, h, Kind::Shape(super::Shape { fill: *f, ..Default::default() }));
+            let scale = (2400.0 / w.max(h).max(1.0)).min(1.5);
+            let picture = render::slide(&Slide { items: vec![whole], fill: Fill::Solid(paper), ..Default::default() }, &self.design.assets, [w, h], scale, false).into_image();
+            let mut out = Vec::new();
+            let small = image::codecs::png::PngEncoder::new_with_quality(&mut out, image::codecs::png::CompressionType::Best, image::codecs::png::FilterType::NoFilter);
+            image::DynamicImage::ImageRgba8(picture).to_rgb8().write_with_encoder(small)?;
+            self.media.insert(key.clone(), (format!("image{}.png", self.media.len() + 1), out));
+        }
+        let target = format!("../media/{}", self.media[&key].0);
+        let id = self.rel("image", target, false);
+        let see = if alpha < 0.999 { format!("<a:alphaModFix amt=\"{}\"/>", (alpha * 100000.0) as i32) } else { String::new() };
+        let hex = |c: Rgb| format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+        let name = Pattern::ALL.iter().find(|p| p.0 == pattern).map(|p| p.2).unwrap_or("pct20");
+        let part = size / self.design.size[0].max(self.design.size[1]);
+        Ok(format!(
+            "<a:blipFill dpi=\"0\" rotWithShape=\"1\"><a:blip r:embed=\"{id}\">{see}<a:extLst><a:ext uri=\"{{7B0B6C52-3E0B-4C35-9A43-5D1F0C2E8A61}}\"><ps:pattern xmlns:ps=\"urn:pdf-studio:design\" prst=\"{name}\" ink=\"{}\" paper=\"{}\" size=\"{part}\"/></a:ext></a:extLst></a:blip><a:srcRect/><a:stretch><a:fillRect/></a:stretch></a:blipFill>",
+            hex(ink),
+            hex(paper)
+        ))
+    }
+
     fn item(&mut self, item: &Item) -> Result<String> {
         let b = [item.x, item.y, item.x + item.w, item.y + item.h];
         let alpha = item.opacity;
@@ -278,7 +310,7 @@ impl Part<'_> {
                 let names = self.names(item);
                 let own = || custom(&s.outline(item.w, item.h), [0.0, 0.0, item.w, item.h]);
                 let geometry = if s.path.is_empty() { preset(s.kind, s.radius, item.w, item.h).unwrap_or_else(own) } else { own() };
-                let paint = format!("{}{}{effects}", fill(&s.fill, alpha), self.line(&s.border, alpha, false, ""));
+                let paint = format!("{}{}{effects}", self.filled(&s.fill, item.w, item.h, alpha)?, self.line(&s.border, alpha, false, ""));
                 let body = if s.text.is_empty() { String::new() } else { self.body(&s.text, item.w, alpha) };
                 self.sp(&names, false, &xfrm, &geometry, &paint, &body)
             }
@@ -307,8 +339,31 @@ impl Part<'_> {
                 };
                 let line = self.line(&l.stroke, alpha, false, &format!("{}{}", tip(l.start, "headEnd"), tip(l.end, "tailEnd")));
                 let y = item.y + item.h / 2.0;
-                let xfrm = self.xfrm("a:xfrm", [item.x, y, item.x + item.w, y], item.angle, item.flip, false);
-                format!("<p:cxnSp><p:nvCxnSpPr>{names}<p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>{xfrm}<a:prstGeom prst=\"line\"><a:avLst/></a:prstGeom>{line}{effects}</p:spPr></p:cxnSp>")
+                let (sin, cos) = item.angle.to_radians().sin_cos();
+                let (dx, dy) = (item.w * cos, item.w * sin);
+                let c = item.center();
+                let around = |w: f32, h: f32| [c[0] - w / 2.0, c[1] - h / 2.0, c[0] + w / 2.0, c[1] + h / 2.0];
+                let ready = |name: &str| format!("<a:prstGeom prst=\"{name}\"><a:avLst/></a:prstGeom>");
+                if l.way == Way::Arc {
+                    // PowerPoint does not open files with connectors of a free form: arcs are shapes without a fill.
+                    let geometry = custom(&super::line_path(l.way, item.w, item.h, 0.0), [0.0, 0.0, item.w, item.h]);
+                    let xfrm = self.xfrm("a:xfrm", b, item.angle, item.flip, false);
+                    return Ok(self.sp(&names, false, &xfrm, &geometry, &format!("<a:noFill/>{line}{effects}"), ""));
+                }
+                let (xfrm, geometry) = match l.way {
+                    Way::Straight => (self.xfrm("a:xfrm", [item.x, y, item.x + item.w, y], item.angle, item.flip, false), ready("line")),
+                    way => {
+                        // Connectors start sideways; the ones that start downwards are the same, turned.
+                        let sideways = way == Way::Corner || (way != Way::Tree && dx.abs() >= dy.abs());
+                        let xfrm = if sideways { self.xfrm("a:xfrm", around(dx.abs(), dy.abs()), 0.0, [dx < 0.0, dy < 0.0], false) } else { self.xfrm("a:xfrm", around(dy.abs(), dx.abs()), 90.0, [dy < 0.0, dx > 0.0], false) };
+                        (xfrm, ready(match way {
+                            Way::Corner => "bentConnector2",
+                            Way::Curve => "curvedConnector3",
+                            _ => "bentConnector3",
+                        }))
+                    }
+                };
+                format!("<p:cxnSp><p:nvCxnSpPr>{names}<p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>{xfrm}{geometry}{line}{effects}</p:spPr></p:cxnSp>")
             }
             Kind::Table(t) if item.angle == 0.0 => {
                 let names = self.names(item);
@@ -403,7 +458,8 @@ impl Part<'_> {
     }
 
     fn slide(&mut self, slide: &Slide) -> Result<String> {
-        let mut back = fill(&if slide.fill == Fill::None { Fill::Solid([255; 3]) } else { slide.fill }, 1.0);
+        let [w, h] = self.design.size;
+        let mut back = self.filled(&if slide.fill == Fill::None { Fill::Solid([255; 3]) } else { slide.fill }, w, h, 1.0)?;
         let mut items = String::new();
         if let Some(a) = self.design.assets.get(&slide.picture) {
             // The picture covers the slide; what sticks out is cut off.
@@ -439,13 +495,22 @@ impl Part<'_> {
             }
             i += n;
         }
-        let change = match slide.transition {
+        let way = match slide.transition {
             Transition::None => "",
-            Transition::Fade => "<p:transition spd=\"med\"><p:fade/></p:transition>",
-            Transition::Slide => "<p:transition spd=\"med\"><p:cover dir=\"l\"/></p:transition>",
-            Transition::Push => "<p:transition spd=\"med\"><p:push dir=\"l\"/></p:transition>",
-            Transition::Zoom => "<p:transition spd=\"med\"><p:zoom dir=\"in\"/></p:transition>",
+            // Moving along needs a newer PowerPoint than the format promises; it fades instead.
+            Transition::Fade | Transition::Morph => "<p:fade/>",
+            Transition::Slide => "<p:cover dir=\"l\"/>",
+            Transition::Push => "<p:push dir=\"l\"/>",
+            Transition::Up => "<p:push dir=\"u\"/>",
+            Transition::Uncover => "<p:pull dir=\"l\"/>",
+            Transition::Wipe => "<p:wipe dir=\"r\"/>",
+            Transition::Split => "<p:split orient=\"vert\" dir=\"out\"/>",
+            Transition::Blinds => "<p:blinds dir=\"vert\"/>",
+            Transition::Zoom => "<p:zoom dir=\"in\"/>",
+            Transition::Black => "<p:fade thruBlk=\"1\"/>",
         };
+        let after = if slide.seconds > 0.0 { format!(" advTm=\"{}\"", (slide.seconds * 1000.0) as u32) } else { String::new() };
+        let change = if way.is_empty() && after.is_empty() { String::new() } else { format!("<p:transition spd=\"med\"{after}>{way}</p:transition>") };
         Ok(format!(
             "{HEAD}<p:sld {NS}{}><p:cSld><p:bg><p:bgPr>{back}<a:effectLst/></p:bgPr></p:bg><p:spTree>{EMPTY_TREE}{items}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>{change}</p:sld>",
             if slide.skip { " show=\"0\"" } else { "" }

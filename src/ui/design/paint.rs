@@ -8,7 +8,7 @@ use egui::{Color32, ColorImage, Context, Mesh, Painter, Pos2, Rect, Shape, Textu
 
 use crate::design::raster::Canvas;
 use crate::design::render::{self, Xf};
-use crate::design::{Assets, Design, Fill, Item, Kind, P, Slide};
+use crate::design::{Way, Assets, Design, Fill, Item, Kind, P, Slide};
 
 struct Cached {
     item: Item,
@@ -44,19 +44,7 @@ pub struct Paint {
     pub hold: bool,
 }
 
-/// How one layer is shown at a moment of its entrance.
-#[derive(Clone, Copy)]
-pub struct Pose {
-    pub alpha: f32,
-    pub shift: Vec2,
-    pub grow: f32,
-}
-
-impl Default for Pose {
-    fn default() -> Self {
-        Self { alpha: 1.0, shift: Vec2::ZERO, grow: 1.0 }
-    }
-}
+pub use crate::design::show::Pose;
 
 pub fn texture(ctx: &Context, name: &str, canvas: &Canvas) -> TextureHandle {
     let image = ColorImage::new([canvas.w, canvas.h], canvas.px.iter().map(|p| Color32::from_rgba_premultiplied(p[0], p[1], p[2], p[3])).collect());
@@ -65,7 +53,9 @@ pub fn texture(ctx: &Context, name: &str, canvas: &Canvas) -> TextureHandle {
 
 /// True when both look the same apart from place, turn and opacity.
 fn alike(a: &Item, b: &Item) -> bool {
-    a.w == b.w && a.h == b.h && a.flip == b.flip && a.shadow == b.shadow && (a.shadow.is_none() || a.angle == b.angle) && a.kind == b.kind
+    // Lines with corners follow the edges of the slide.
+    let turned = matches!(&a.kind, Kind::Line(l) if l.way != Way::Straight) && a.angle != b.angle;
+    !turned && a.w == b.w && a.h == b.h && a.flip == b.flip && a.shadow == b.shadow && (a.shadow.is_none() || a.angle == b.angle) && a.kind == b.kind
 }
 
 impl Paint {
@@ -92,19 +82,25 @@ impl Paint {
         let Some(c) = self.layers.get_mut(&item.id) else { return };
         c.used = frame;
         let r = c.rect;
+        // The place while presenting may be another one than on the slide.
+        let [px, py, pw, ph, angle] = pose.place.unwrap_or([item.x, item.y, item.w, item.h, item.angle]);
+        let stretch = [pw / item.w.max(0.01), ph / item.h.max(0.01)];
+        let (sin, cos) = (angle + pose.turn).to_radians().sin_cos();
+        let middle = pos2(origin.x + (px + pw / 2.0) * scale, origin.y + (py + ph / 2.0) * scale);
         let to = |p: P| {
-            let q = item.place(p);
-            pos2(origin.x + q[0] * scale, origin.y + q[1] * scale)
+            let (x, y) = ((p[0] - item.w / 2.0) * stretch[0] * scale, (p[1] - item.h / 2.0) * stretch[1] * scale);
+            middle + vec2(x * cos - y * sin, x * sin + y * cos)
         };
-        let middle = to([item.w / 2.0, item.h / 2.0]);
+        let shift = vec2(pose.shift[0], pose.shift[1]) * scale;
+        let cut = pose.cut.clamp(0.0, 1.0);
         let mut mesh = Mesh::with_texture(c.texture.id());
         let color = Color32::WHITE.gamma_multiply((item.opacity * pose.alpha).clamp(0.0, 1.0));
         let ppp = ctx.pixels_per_point();
-        for (p, uv) in [([r[0], r[1]], pos2(0.0, 0.0)), ([r[0] + r[2], r[1]], pos2(1.0, 0.0)), ([r[0] + r[2], r[1] + r[3]], pos2(1.0, 1.0)), ([r[0], r[1] + r[3]], pos2(0.0, 1.0))] {
-            let mut at = middle + (to(p) - middle) * pose.grow + pose.shift;
+        for (p, uv) in [([r[0], r[1]], pos2(0.0, 0.0)), ([r[0] + r[2] * cut, r[1]], pos2(cut, 0.0)), ([r[0] + r[2] * cut, r[1] + r[3]], pos2(cut, 1.0)), ([r[0], r[1] + r[3]], pos2(0.0, 1.0))] {
+            let mut at = middle + (to(p) - middle) * pose.grow + shift;
             // Upright layers sit exactly on the pixels of the screen, which keeps their text sharp.
-            if item.angle == 0.0 && pose.grow == 1.0 && c.scale == wanted {
-                let corner = to([r[0], r[1]]) + pose.shift;
+            if angle == 0.0 && pose.turn == 0.0 && pose.grow == 1.0 && pose.place.is_none() && c.scale == wanted {
+                let corner = to([r[0], r[1]]) + shift;
                 let snapped = pos2((corner.x * ppp).round() / ppp, (corner.y * ppp).round() / ppp);
                 at += snapped - corner;
             }
@@ -118,7 +114,7 @@ impl Paint {
     pub fn back(&mut self, painter: &Painter, slide: &Slide, design: &Design, rect: Rect, tint: Color32) {
         let ctx = painter.ctx().clone();
         // Backgrounds are soft; photos get the full sharpness.
-        let width = (rect.width() * ctx.pixels_per_point() * if slide.picture.is_empty() { 0.5 } else { 1.0 }).clamp(16.0, 2600.0) as u32;
+        let width = (rect.width() * ctx.pixels_per_point() * if slide.picture.is_empty() && !matches!(slide.fill, Fill::Pattern { .. }) { 0.5 } else { 1.0 }).clamp(16.0, 2600.0) as u32;
         let good = self.backs.get(&slide.id).is_some_and(|(s, w, size, _, _)| s.fill == slide.fill && s.picture == slide.picture && s.picture_alpha == slide.picture_alpha && *size == design.size && (*w == width || self.hold));
         if !good {
             let plain = Slide { items: Vec::new(), ..slide.clone() };

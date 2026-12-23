@@ -321,7 +321,9 @@ pub fn choice_row(ui: &mut Ui, selected: bool, title: &str, hint: &str, extra: i
     let p = pal();
     let id = ui.next_auto_id().with("choice");
     let on = anim::toggle(ui.ctx(), id.with("on"), selected);
-    let was = ui.ctx().read_response(id.with("row")).map(|r| r.rect);
+    // Where the card was drawn in the last frame; dialogs move while they open and when they grow.
+    let frame_nr = ui.ctx().cumulative_frame_nr();
+    let was = ui.data(|d| d.get_temp::<(u64, Rect)>(id.with("place"))).filter(|(n, _)| n + 2 >= frame_nr).map(|(_, r)| r);
     let row = was.map(|r| ui.interact(r, id.with("row"), Sense::click()));
     let hover = anim::toggle(ui.ctx(), id.with("hover"), row.as_ref().is_some_and(|r| r.hovered()));
     let frame = Frame::new()
@@ -344,6 +346,7 @@ pub fn choice_row(ui: &mut Ui, selected: bool, title: &str, hint: &str, extra: i
             right_row(ui, extra);
         });
     });
+    ui.data_mut(|d| d.insert_temp(id.with("place"), (frame_nr, shown.response.rect)));
     // Registered at last frame's place first, so that controls inside the card stay on top.
     if row.is_none() {
         ui.interact(shown.response.rect, id.with("row"), Sense::click());

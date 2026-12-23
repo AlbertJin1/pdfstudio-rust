@@ -400,3 +400,149 @@ fn counts_in_the_readme_are_right() {
         assert!(readme.contains(&format!("{n} {what}")), "README.md should say {n} {what}");
     }
 }
+
+/// One slide with every shape, one with patterns and lines and one with every kind of chart.
+fn objects() -> Design {
+    let look = templates::look(0);
+    let mut shapes = Slide::default();
+    for (i, kind) in ShapeKind::ALL.iter().enumerate() {
+        let [w, h] = kind.proportions();
+        let (x, y) = (20.0 + (i % 13) as f32 * 146.0, 20.0 + (i / 13) as f32 * 150.0);
+        let border = if i % 2 == 0 { Border { width: 3.0, color: [30, 30, 40], dash: Dash::Solid } } else { Border::default() };
+        shapes.items.push(Item::new(x, y, 88.0 * w, 100.0 * h, Kind::Shape(Shape { kind: *kind, fill: Fill::Solid(look.colors[4]), border, ..Default::default() })));
+    }
+    let mut marks = Slide { fill: Fill::Pattern { pattern: Pattern::Grid, ink: [225, 228, 236], paper: [255; 3], size: 60.0 }, ..Default::default() };
+    for (i, (pattern, _, _)) in Pattern::ALL.into_iter().enumerate() {
+        let fill = Fill::Pattern { pattern, ink: look.colors[4], paper: [235, 236, 255], size: 40.0 };
+        let kind = [ShapeKind::Rect, ShapeKind::Ellipse, ShapeKind::Star5][i % 3];
+        marks.items.push(Item { angle: if i == 4 { 20.0 } else { 0.0 }, ..Item::new(40.0 + (i % 5) as f32 * 370.0, 40.0 + (i / 5) as f32 * 290.0, 320.0, 240.0, Kind::Shape(Shape { kind, fill, radius: 30.0, ..Default::default() })) });
+    }
+    let ends = [([0.0, 0.0], [220.0, 120.0]), ([0.0, 0.0], [90.0, 260.0]), ([220.0, 160.0], [0.0, 0.0]), ([0.0, 200.0], [90.0, 0.0])];
+    for (w, way) in [Way::Elbow, Way::Curve, Way::Arc].into_iter().enumerate() {
+        for (i, (a, b)) in ends.into_iter().enumerate() {
+            let at = |p: P| [40.0 + p[0] + (w * 4 + i) as f32 * 150.0, 680.0 + p[1]];
+            let line = Line { stroke: Border { width: 7.0, color: look.colors[5], dash: if i == 1 { Dash::Dashed } else { Dash::Solid } }, start: if i == 2 { Tip::Circle } else { Tip::None }, end: Tip::Arrow, way };
+            marks.items.push(super::pptx_in::line_between(at(a), at(b), line));
+        }
+    }
+    for (w, way) in [Way::Tree, Way::Corner].into_iter().enumerate() {
+        for (i, (a, b)) in ends.into_iter().enumerate() {
+            let at = |p: P| [40.0 + p[0] * 0.8 + (w * 4 + i) as f32 * 230.0, 970.0 + p[1] * 0.35];
+            let line = Line { stroke: Border { width: 5.0, color: look.colors[4], dash: Dash::Solid }, end: Tip::Arrow, way, ..Default::default() };
+            marks.items.push(super::pptx_in::line_between(at(a), at(b), line));
+        }
+    }
+    let mut charts = Slide::default();
+    for (i, (kind, _)) in chart::ChartKind::ALL.into_iter().enumerate() {
+        let series = if kind.round() { vec![chart::Series { name: "Share".into(), values: vec![92.0, 64.0, 38.0, 21.0] }] } else { [[42.0, 55.0, 61.0, 78.0], [38.0, 41.0, 52.0, 57.0], [20.0, 34.0, 30.0, 45.0]].iter().enumerate().map(|(n, v)| chart::Series { name: format!("Year {n}"), values: v.to_vec() }).collect() };
+        let c = chart::Chart { kind, series, size: 15.0, legend: true, ..Default::default() };
+        charts.items.push(Item::new(20.0 + (i % 5) as f32 * 378.0, 20.0 + (i / 5) as f32 * 350.0, 350.0, 320.0, Kind::Chart(c)));
+    }
+    Design { slides: vec![shapes, marks, charts], size: [1920.0, 1080.0], ..named("Objects") }
+}
+
+#[test]
+fn objects_are_the_same_in_the_pdf_and_in_powerpoint() {
+    let design = objects();
+    let bytes = pdf::write(&design, &[0, 1, 2], |_| {}).unwrap();
+    let doc = crate::engine::load(&bytes, None).unwrap();
+    for (i, slide) in design.slides.iter().enumerate() {
+        let page = doc.pages().get(i as i32).unwrap();
+        let ours = render::slide(slide, &design.assets, design.size, 0.5, false).into_image();
+        let theirs = crate::pdf::render::render_page_scaled(&page, 1.0, 0).unwrap();
+        if let Some(dir) = std::env::var_os("PDFSTUDIO_DESIGN_OUT") {
+            render::slide(slide, &design.assets, design.size, 1.0, false).into_image().save(std::path::Path::new(&dir).join(format!("objects{i}.png"))).unwrap();
+        }
+        let total: u64 = ours.pixels().zip(theirs.pixels()).map(|(a, b)| (0..3).map(|n| a[n].abs_diff(b[n]) as u64).sum::<u64>()).sum();
+        let mean = total as f64 / (ours.width() * ours.height() * 3) as f64;
+        assert!(mean < 3.0, "slide {i}: differs by {mean:.2}");
+    }
+    let slides = pptx::write(&design, &[0, 1, 2], |_| {}).unwrap();
+    if let Some(dir) = std::env::var_os("PDFSTUDIO_DESIGN_OUT") {
+        std::fs::write(std::path::Path::new(&dir).join("objects.pptx"), &slides).unwrap();
+    }
+    let back = pptx_in::read(&slides, "x").unwrap().0;
+    let of = |d: &Design| {
+        d.slides[1]
+            .items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                Kind::Line(l) => Some((l.way, [i.place([0.0, i.h / 2.0]), i.place([i.w, i.h / 2.0])].map(|p| p.map(|v| v.round())))),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let same = of(&design).into_iter().zip(of(&back)).filter(|(a, b)| a.0 == b.0 && (0..4).all(|n| (a.1[n / 2][n % 2] - b.1[n / 2][n % 2]).abs() <= 1.0)).count();
+    // One steep line that starts downwards looks the same as one with corners, and is found again as that.
+    assert_eq!(same, of(&design).len() - 1, "{same}: {:?} {:?}", of(&design), of(&back));
+    let fills = |d: &Design| d.slides[1].items.iter().filter_map(|i| if let Kind::Shape(Shape { fill: Fill::Pattern { pattern, ink, paper, size }, .. }) = i.kind { Some((pattern, ink, paper, size.round())) } else { None }).collect::<Vec<_>>();
+    assert_eq!(fills(&design), fills(&back));
+    let patterns = fills(&back).len();
+    assert_eq!((patterns, matches!(back.slides[1].fill, Fill::Pattern { pattern: Pattern::Grid, .. })), (10, true));
+}
+
+#[test]
+fn handouts_and_moving_pictures_hold_every_slide() {
+    let mut d = sample();
+    d.slides[0].notes = "Welcome everybody.\n".repeat(60);
+    let all: Vec<usize> = (0..d.slides.len()).collect();
+    for (sheet, name) in handout::Sheet::ALL {
+        let pages = handout::make(&d, &all, sheet, |_| {}).unwrap();
+        let shown = pages.slides.iter().flat_map(|s| &s.items).filter(|i| matches!(i.kind, Kind::Picture(_))).count();
+        assert_eq!(shown, all.len(), "{name}");
+        assert!(pages.slides.iter().flat_map(|s| &s.items).all(|i| i.y + i.h <= pages.size[1] && i.x + i.w <= pages.size[0]), "{name}");
+        let looks: Vec<image::RgbaImage> = pages.slides.iter().map(|s| render::slide(s, &pages.assets, pages.size, 0.6, false).into_image()).collect();
+        sheet_of(name, &looks);
+        assert!(pdf::write(&pages, &(0..pages.slides.len()).collect::<Vec<_>>(), |_| {}).unwrap().len() > 5000);
+    }
+    let bytes = handout::gif(&d, &all[..2], 1.5, |_| {}).unwrap();
+    let frames = image::AnimationDecoder::into_frames(image::codecs::gif::GifDecoder::new(std::io::Cursor::new(&bytes)).unwrap()).collect_frames().unwrap();
+    assert_eq!((frames.len(), frames[0].delay().numer_denom_ms().0), (2, 1500));
+}
+
+fn sheet_of(name: &str, looks: &[image::RgbaImage]) {
+    sheet(&format!("handout-{}", name.to_lowercase().replace(' ', "-")), looks, 3, [476, 674]);
+}
+
+#[test]
+fn layers_come_in_step_by_step() {
+    let mut s = Slide::default();
+    for i in 0..4 {
+        s.items.push(Item { entrance: Entrance::Fade, on_click: i > 0, group: (i > 1).then_some(9), ..Item::new(0.0, 0.0, 10.0, 10.0, Kind::Shape(Shape::default())) });
+    }
+    let steps = show::Steps::of(&s);
+    // Members of a group come together.
+    assert_eq!(steps.clicks, 2);
+    let at = |i: usize, done: usize, t: f32| steps.progress(&s.items[i], done, t);
+    assert_eq!((at(0, 0, 99.0), at(1, 0, 99.0), at(2, 1, 99.0)), (1.0, 0.0, 0.0));
+    assert_eq!((at(1, 1, 99.0), at(2, 2, 99.0), at(3, 2, 99.0)), (1.0, 1.0, 1.0));
+    let copy = s.duplicate();
+    assert_eq!(show::pairs(&s, &copy).len(), 4);
+}
+
+#[test]
+fn every_transition_is_kept_by_powerpoint_files() {
+    let mut design = Design { slides: Vec::new(), ..named("Transitions") };
+    for (n, (way, name)) in Transition::ALL.into_iter().enumerate() {
+        let shade = |k: usize| (60 + (n * k) % 150) as u8;
+        let mut s = Slide { fill: Fill::Solid([shade(67), shade(41), shade(97)]), transition: way, ..Default::default() };
+        let label = text::Text::plain(&format!("{n} {name}"), text::Style { size: 130.0, color: [255; 3], ..Default::default() });
+        s.items.push(Item::new(100.0 + 60.0 * (n % 4) as f32, 120.0 + 180.0 * (n % 5) as f32, 1600.0, 180.0, Kind::Text(label)));
+        // On every slide, so that it can move from one to the next.
+        s.items.push(Item { name: "Star".into(), ..Item::new(100.0 + 130.0 * n as f32, 700.0 - 300.0 * (n % 2) as f32, 240.0, 240.0, Kind::Shape(Shape { kind: ShapeKind::Star5, fill: Fill::Solid([255, 210, 60]), ..Default::default() })) });
+        design.slides.push(s);
+    }
+    let all: Vec<usize> = (0..design.slides.len()).collect();
+    let bytes = pptx::write(&design, &all, |_| {}).unwrap();
+    if let Some(dir) = std::env::var_os("PDFSTUDIO_DESIGN_OUT") {
+        std::fs::write(std::path::Path::new(&dir).join("transitions.pptx"), &bytes).unwrap();
+        std::fs::write(std::path::Path::new(&dir).join("transitions.psdesign"), store::write(&design).unwrap()).unwrap();
+    }
+    let back = pptx_in::read(&bytes, "x").unwrap().0;
+    assert_eq!(back.slides.len(), design.slides.len());
+    for (a, b) in design.slides.iter().zip(&back.slides) {
+        // PowerPoint 2010 and older know no morph, so it is written as a fade.
+        let wanted = if a.transition == Transition::Morph { Transition::Fade } else { a.transition };
+        assert_eq!(b.transition, wanted);
+    }
+}

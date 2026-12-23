@@ -81,16 +81,19 @@ merging; optional Ghostscript second engine; optional raster fallback; integrity
 links) and before/after preview. Example from the tests: a 6.0 MB image PDF → 89 KB with all text intact.
 
 **Design Studio** (own tab) — slides, posters, signs, menus, cards, documents and social posts built from layers.
-77 templates (presentations with 6 to 8 pages, social media, print, cards, documents) that can be seen with all pages in any
+103 templates (presentations with 6 to 8 pages, social media, print, cards, documents) that can be seen with all pages in any
 style before one is used; single pages can be added to an open design. 26 page sizes or your own in pixels, mm or inches,
-17 slide layouts, 26 styles (colours and fonts for the whole design, shuffle, light or dark), 34 painted pictures that take
-on the colours of the design, and 101 ready-made components. Your own components come from layers, SVG, pictures or files and
+17 slide layouts, 32 styles (colours and fonts for the whole design, shuffle, light or dark), 34 painted pictures that take
+on the colours of the design, and 129 ready-made components. Your own components come from layers, SVG, pictures or files and
 can be renamed, changed, copied and shared; designs can be kept as templates. Text with rich formatting, lists, eight
-effects and a bend; shapes, lines, icons, pictures with crop, frames and corrections, tables, charts, QR codes, pen,
+effects and a bend; 89 shapes, straight, bent and curved lines, icons, pictures with crop, frames and corrections, tables,
+14 kinds of charts, 10 patterns, ready-made styles for every kind of layer, QR codes, pen,
 highlighter and eraser. Move, resize, rotate, snap, align, space evenly, group, lock, hide, rename and reorder layers;
 shadows, opacity, gradients, links and entrances; copy a style; undo for everything. Find and replace, slide numbers and
-footer, and slides from a list (`{Name}` on the slide, rows from Excel or CSV). Present full screen with transitions and
-speaker notes. Export to PDF (vector, searchable text), PowerPoint (editable text, shapes and tables), PNG or JPG, or send it
+footer, and slides from a list (`{Name}` on the slide, rows from Excel or CSV). See all slides at once (`F6`) to sort, copy or hide them.
+Present full screen, in the window or with a speaker view for a second screen: 12 transitions, entrances on click, slides
+that go on by themselves, pen, laser pointer and notes. Export to PDF (vector, searchable text), PowerPoint (editable text,
+shapes and tables), PNG, JPG, a moving GIF or a handout with several slides on a page, or send it
 to the workspace or Edit PDF. Opens `.psdesign`, `.pptx` and PDF files. Designs save themselves in
 `%APPDATA%\PDF Studio\designs`, components in `components` and templates in `templates` next to it.
 

@@ -26,6 +26,7 @@ pub mod thumbs;
 pub mod tour;
 pub mod views;
 pub mod widgets;
+pub mod window;
 
 /// Starts the desktop app.
 pub fn run() -> eframe::Result<()> {
@@ -48,7 +49,9 @@ pub fn run() -> eframe::Result<()> {
     // Scripted runs stay off screen and never take the keyboard from whoever is using the computer.
     let centered = !scripted;
     if scripted {
-        viewport = viewport.with_active(false).with_taskbar(false).with_position([-6000.0, 0.0]);
+        // PDFSTUDIO_REAL=x,y puts the window on a screen, for tests of maximizing and the whole screen.
+        let real = std::env::var("PDFSTUDIO_REAL").ok().and_then(|v| v.split_once(',').and_then(|(x, y)| Some([x.parse().ok()?, y.parse().ok()?])));
+        viewport = viewport.with_active(false).with_taskbar(false).with_position(real.unwrap_or([-6000.0, 0.0]));
     }
     // OpenGL first (fast start, small footprint); computers without a usable OpenGL driver — remote desktop
     // sessions, VMs, old integrated graphics — fall back to wgpu (Direct3D 12 / Vulkan, including the

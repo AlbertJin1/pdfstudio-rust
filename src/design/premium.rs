@@ -9,7 +9,7 @@ use super::text::List;
 use super::*;
 use ShapeKind::{Arch, Blob, Burst, Ellipse, HalfCircle, Leaf, Quarter, Rect, Ring, Star4, Star5};
 
-type Pages = &'static [fn(&mut Kit)];
+pub(super) type Pages = &'static [fn(&mut Kit)];
 
 const AURORA: usize = 14;
 const MAISON: usize = 15;
@@ -25,24 +25,24 @@ const ROSE: usize = 24;
 const REGENT: usize = 25;
 
 /// Icon in a colour of the look.
-fn icon(k: &mut Kit, x: f32, y: f32, size: f32, name: &str, role: usize) {
+pub(super) fn icon(k: &mut Kit, x: f32, y: f32, size: f32, name: &str, role: usize) {
     let c = k.c(role);
     k.icon(x, y, size, name, c);
 }
 
 /// A shape in one colour of the look.
-fn flat<'a>(k: &'a mut Kit, kind: ShapeKind, b: [f32; 4], role: usize) -> &'a mut Item {
+pub(super) fn flat<'a>(k: &'a mut Kit, kind: ShapeKind, b: [f32; 4], role: usize) -> &'a mut Item {
     let fill = Fill::Solid(k.c(role));
     k.shape(kind, b, fill, 0.0)
 }
 
 /// Text on a coloured surface.
-fn on<'a>(k: &'a mut Kit, x: f32, y: f32, w: f32, text: &str, size: f32, surface: usize, heading: bool) -> &'a mut Item {
+pub(super) fn on<'a>(k: &'a mut Kit, x: f32, y: f32, w: f32, text: &str, size: f32, surface: usize, heading: bool) -> &'a mut Item {
     let c = k.on(surface);
     k.words(x, y, w, text, size, c, heading)
 }
 
-fn stars(k: &mut Kit, x: f32, y: f32, size: f32, role: usize) {
+pub(super) fn stars(k: &mut Kit, x: f32, y: f32, size: f32, role: usize) {
     for n in 0..5 {
         flat(k, Star5, [x + n as f32 * size * 1.16, y, size, size * 0.96], role);
     }

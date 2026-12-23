@@ -236,6 +236,22 @@ impl Look2 {
         if let Some(s) = n.get("solidFill") {
             return self.color(s, ph).map(|(c, a)| (Fill::Solid(c), a));
         }
+        let ours = n.at("blipFill/blip/extLst/ext/pattern");
+        if ours.is() {
+            let color = |name: &str| ours.attr(name).and_then(|v| u32::from_str_radix(v, 16).ok()).map(|v| [(v >> 16) as u8, (v >> 8) as u8, v as u8]);
+            let pattern = Pattern::ALL.iter().find(|p| Some(p.2) == ours.attr("prst"))?.0;
+            // The longer side of an opened presentation always has 1920 units.
+            let size = (ours.num("size")? * 1920.0).clamp(1.0, 1920.0);
+            return Some((Fill::Pattern { pattern, ink: color("ink")?, paper: color("paper")?, size }, n.at("blipFill/blip/alphaModFix").num("amt").unwrap_or(100000.0) / 100000.0));
+        }
+        if let Some(p) = n.get("pattFill") {
+            let (ink, a) = self.color(p.at("fgClr"), ph)?;
+            let paper = self.color(p.at("bgClr"), ph).map(|c| c.0).unwrap_or([255; 3]);
+            let name = p.attr("prst").unwrap_or_default();
+            let near = |words: &[&str]| words.iter().any(|w| name.to_lowercase().contains(w));
+            let pattern = Pattern::ALL.iter().find(|p| p.2 == name).map(|p| p.0).unwrap_or(if near(&["diag"]) { Pattern::Stripes } else if near(&["horz", "vert"]) { Pattern::Lines } else if near(&["grid", "cross"]) { Pattern::Grid } else if near(&["check", "brick"]) { Pattern::Checks } else { Pattern::Dots });
+            return Some((Fill::Pattern { pattern, ink, paper, size: 36.0 }, a));
+        }
         let g = n.get("gradFill")?;
         let stops = &g.at("gsLst").kids;
         let (from, a) = self.color(stops.first()?, ph)?;
@@ -422,6 +438,40 @@ impl Import<'_, '_> {
             "star4" => ShapeKind::Star4,
             "star5" => ShapeKind::Star5,
             "star6" => ShapeKind::Star6,
+            "star8" => ShapeKind::Star8,
+            "star10" | "star12" => ShapeKind::Star12,
+            "star24" | "star32" => ShapeKind::Seal,
+            "irregularSeal1" | "irregularSeal2" => ShapeKind::Shout,
+            "flowChartTerminator" => ShapeKind::Pill,
+            "snip2DiagRect" | "octagonal" | "plaque" | "snip2SameRect" => ShapeKind::CutCorners,
+            "snip1Rect" | "foldedCorner" => ShapeKind::Page,
+            "heptagon" => ShapeKind::Heptagon,
+            "decagon" | "dodecagon" => ShapeKind::Decagon,
+            "sun" => ShapeKind::Sun,
+            "moon" => ShapeKind::Moon,
+            "lightningBolt" => ShapeKind::Lightning,
+            "gear6" | "gear9" => ShapeKind::Gear,
+            "flowChartDocument" => ShapeKind::Document,
+            "ribbon" | "ribbon2" | "ellipseRibbon" | "ellipseRibbon2" => ShapeKind::Banner,
+            "cube" => ShapeKind::Cube,
+            "can" | "flowChartMagneticDisk" => ShapeKind::Cylinder,
+            "frame" => ShapeKind::Frame,
+            "halfFrame" => ShapeKind::Corner,
+            "corner" => ShapeKind::LShape,
+            "pie" => ShapeKind::Pie,
+            "funnel" => ShapeKind::Funnel,
+            "flowChartCollate" => ShapeKind::Hourglass,
+            "mathMinus" => ShapeKind::Minus,
+            "mathMultiply" => ShapeKind::Times,
+            "mathDivide" => ShapeKind::Divide,
+            "mathEqual" => ShapeKind::Equals,
+            "leftBracket" => ShapeKind::BracketLeft,
+            "rightBracket" => ShapeKind::BracketRight,
+            "leftBrace" => ShapeKind::BraceLeft,
+            "rightBrace" => ShapeKind::BraceRight,
+            "bentArrow" => ShapeKind::ArrowTurn,
+            "uturnArrow" => ShapeKind::UTurn,
+            "circularArrow" => ShapeKind::ArrowCircle,
             n if n.starts_with("star") || n.starts_with("irregularSeal") => ShapeKind::Burst,
             "heart" => ShapeKind::Heart,
             "plus" | "mathPlus" => ShapeKind::Cross,
@@ -433,7 +483,8 @@ impl Import<'_, '_> {
             "chevron" => ShapeKind::Step,
             "wedgeRectCallout" | "wedgeRoundRectCallout" => ShapeKind::Bubble,
             "wedgeEllipseCallout" => ShapeKind::RoundBubble,
-            "cloud" | "cloudCallout" => ShapeKind::Cloud,
+            "cloudCallout" => ShapeKind::Thought,
+            "cloud" => ShapeKind::Cloud,
             "donut" => ShapeKind::Ring,
             "teardrop" => ShapeKind::Drop,
             "wave" | "doubleWave" => ShapeKind::Wave,
@@ -495,7 +546,7 @@ impl Import<'_, '_> {
                         None if style.at("fillRef").num("idx").unwrap_or(0.0) > 0.0 => (ph_color.map(Fill::Solid).unwrap_or_default(), 1.0),
                         None => (Fill::None, 1.0),
                     };
-                    let picture = pr.at("blipFill/blip").attr("r:embed").map(String::from);
+                    let picture = pr.at("blipFill/blip").attr("r:embed").filter(|_| !matches!(fill, Fill::Pattern { .. })).map(String::from);
                     shape.border = self.border(pr, style);
                     let base = self.look.color(style.at("fontRef"), None).map(|c| c.0).or_else(|| self.look.named("tx1")).unwrap_or([0; 3]);
                     let master = back.last().map(|m| m.node.at("txStyles")).unwrap_or(&NONE);
@@ -539,6 +590,11 @@ impl Import<'_, '_> {
                         item.x += corner[0] - now[0];
                         item.y += corner[1] - now[1];
                         item.kind = Kind::Text(text);
+                    } else if let ([Seg::Move(a), Seg::Curve(.., b)], Fill::None, true) = (&shape.path[..], &fill, text.is_empty())
+                        && (a[0].abs() + (a[1] - 0.5).abs() + (b[0] - 1.0).abs() + (b[1] - 0.5).abs()) < 0.02
+                    {
+                        // One of our arcs.
+                        item.kind = Kind::Line(Line { stroke: shape.border, start: tip(pr, "headEnd"), end: tip(pr, "tailEnd"), way: Way::Arc });
                     } else {
                         shape.fill = fill;
                         shape.text = text;
@@ -559,11 +615,7 @@ impl Import<'_, '_> {
                 "cxnSp" => {
                     let Some((r, angle, flip)) = self.place(pr.at("xfrm"), f) else { continue };
                     let stroke = self.border(pr, n.at("style"));
-                    let tip = |tag: &str| match pr.at("ln").at(tag).attr("type") {
-                        None | Some("none") => Tip::None,
-                        Some("oval") => Tip::Circle,
-                        Some(_) => Tip::Arrow,
-                    };
+                    let tip = |tag: &str| tip(pr, tag);
                     let (mut a, mut b) = ([r[0], r[1]], [r[0] + r[2], r[1] + r[3]]);
                     if flip[0] {
                         (a[0], b[0]) = (b[0], a[0]);
@@ -571,7 +623,22 @@ impl Import<'_, '_> {
                     if flip[1] {
                         (a[1], b[1]) = (b[1], a[1]);
                     }
-                    let mut line = line_between(a, b, Line { stroke, start: tip("headEnd"), end: tip("tailEnd") });
+                    let name = pr.at("prstGeom").attr("prst").unwrap_or_default();
+                    let way = if name == "bentConnector2" && angle.abs() < 1.0 {
+                        Way::Corner
+                    } else if name.starts_with("bent") && r[2] < r[3] && (angle.rem_euclid(180.0) - 90.0).abs() < 1.0 {
+                        // Turned, and still wider than high.
+                        Way::Tree
+                    } else if name.starts_with("bent") {
+                        Way::Elbow
+                    } else if name.starts_with("curved") {
+                        Way::Curve
+                    } else if pr.get("custGeom").is_some() {
+                        Way::Arc
+                    } else {
+                        Way::Straight
+                    };
+                    let mut line = line_between(a, b, Line { stroke, start: tip("headEnd"), end: tip("tailEnd"), way });
                     line.angle += angle;
                     out.push(line);
                 }
@@ -624,6 +691,14 @@ impl Import<'_, '_> {
     }
 }
 
+fn tip(pr: &Node, tag: &str) -> Tip {
+    match pr.at("ln").at(tag).attr("type") {
+        None | Some("none") => Tip::None,
+        Some("oval") => Tip::Circle,
+        Some(_) => Tip::Arrow,
+    }
+}
+
 /// A line from one point to another.
 pub fn line_between(a: P, b: P, line: Line) -> Item {
     let w = (b[0] - a[0]).hypot(b[1] - a[1]).max(1.0);
@@ -660,11 +735,18 @@ pub fn read(bytes: &[u8], name: &str) -> Result<(Design, usize)> {
         let mut slide = Slide { skip: page.node.on("show") == Some(false), ..Default::default() };
         slide.transition = match page.node.at("transition").kids.first().map(|t| t.name.as_str()) {
             None => Transition::None,
+            Some("push") if matches!(page.node.at("transition/push").attr("dir"), Some("u" | "d")) => Transition::Up,
             Some("push") => Transition::Push,
-            Some("cover" | "wipe" | "pull") => Transition::Slide,
+            Some("fade") if page.node.at("transition/fade").on("thruBlk") == Some(true) => Transition::Black,
+            Some("cover") => Transition::Slide,
+            Some("pull") => Transition::Uncover,
+            Some("wipe") => Transition::Wipe,
+            Some("split") => Transition::Split,
+            Some("blinds") => Transition::Blinds,
             Some("zoom") => Transition::Zoom,
             Some(_) => Transition::Fade,
         };
+        slide.seconds = page.node.at("transition").num("advTm").unwrap_or(0.0) / 1000.0;
         let mut import = Import { zip: zip.clone(), design: &mut design, look, k, lost: 0 };
         for source in [&page, &layout, &master] {
             let bg = source.node.at("cSld/bg");
@@ -672,10 +754,10 @@ pub fn read(bytes: &[u8], name: &str) -> Result<(Design, usize)> {
                 continue;
             }
             let pr = bg.at("bgPr");
-            if let Some(id) = pr.at("blipFill/blip").attr("r:embed") {
-                slide.picture = import.asset(source, id);
-            } else if let Some((fill, _)) = import.look.fill(pr, None) {
+            if let Some((fill, _)) = import.look.fill(pr, None) {
                 slide.fill = fill;
+            } else if let Some(id) = pr.at("blipFill/blip").attr("r:embed") {
+                slide.picture = import.asset(source, id);
             } else if let Some((c, _)) = import.look.color(bg.at("bgRef"), None) {
                 slide.fill = Fill::Solid(c);
             }

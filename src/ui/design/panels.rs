@@ -7,7 +7,7 @@ use crate::design::chart::{Chart, ChartKind, Series};
 use crate::design::shape::{self, ShapeKind};
 use crate::design::templates::{self, Layout};
 use crate::design::text::{Align, Effect, Style, Text, VAlign};
-use crate::design::{Assets, Border, Dash, Design, Fill, IconArt, Item, Kind, Line, Look, P, Picture, Shape, Slide, Table, Tip, bounds_of, icons as art, library, parts, store};
+use crate::design::{Way, Assets, Border, Dash, Design, Fill, IconArt, Item, Kind, Line, Look, P, Picture, Shape, Slide, Table, Tip, bounds_of, icons as art, library, parts, store};
 use crate::ui::app::App;
 use crate::ui::dock::{self, Dock, Part, Side as Edge};
 use crate::ui::icons::{self, Icon};
@@ -25,12 +25,14 @@ const SECTIONS: [(Section, &str, Icon); 6] = [
 
 /// What the elements are sorted into.
 const KINDS: [&str; 7] = ["All", "Components", "Shapes", "Mine", "Frames", "Charts", "Icons"];
-const LINES: [&str; 6] = ["Line", "Arrow", "Double arrow", "Dashed line", "Dotted line", "Line with points"];
-const FRAMES: [ShapeKind; 10] =
-    [ShapeKind::Rect, ShapeKind::Ellipse, ShapeKind::Arch, ShapeKind::Hexagon, ShapeKind::Heart, ShapeKind::Star5, ShapeKind::Blob, ShapeKind::Diamond, ShapeKind::Drop, ShapeKind::Triangle];
+const LINES: [&str; 12] =
+    ["Line", "Arrow", "Double arrow", "Dashed line", "Dotted line", "Line with points", "Line with corners", "Arrow with corners", "Curved line", "Curved arrow", "Arc", "Arc with arrow"];
+const FRAMES: [ShapeKind; 20] =
+    [ShapeKind::Rect, ShapeKind::Ellipse, ShapeKind::Arch, ShapeKind::Hexagon, ShapeKind::Heart, ShapeKind::Star5, ShapeKind::Blob, ShapeKind::Diamond, ShapeKind::Drop, ShapeKind::Triangle,
+    ShapeKind::Squircle, ShapeKind::Pill, ShapeKind::Leaf, ShapeKind::Flower, ShapeKind::Badge, ShapeKind::Stamp, ShapeKind::TornPaper, ShapeKind::Shield, ShapeKind::Egg, ShapeKind::CutCorners];
 
 /// Equal columns of tiles. `add` paints one and returns whether it was used.
-fn tiles(ui: &mut Ui, count: usize, columns: usize, height: f32, mut add: impl FnMut(&mut Ui, usize, Rect, egui::Response)) {
+pub(super) fn tiles(ui: &mut Ui, count: usize, columns: usize, height: f32, mut add: impl FnMut(&mut Ui, usize, Rect, egui::Response)) {
     const GAP: f32 = 8.0;
     let width = ((ui.available_width() - GAP * (columns - 1) as f32) / columns as f32).floor();
     for row in 0..count.div_ceil(columns) {
@@ -55,7 +57,7 @@ pub(super) fn key_of(look: &Look) -> String {
 }
 
 /// Slide that shows just these layers, without a background.
-fn bare(items: Vec<Item>) -> (Slide, Assets, P) {
+pub(super) fn bare(items: Vec<Item>) -> (Slide, Assets, P) {
     let b = bounds_of(&items.iter().flat_map(|i| i.corners()).collect::<Vec<_>>());
     let pad = (b[2] - b[0]).max(b[3] - b[1]) * 0.03;
     let items = items.into_iter().map(|i| Item { x: i.x - b[0] + pad, y: i.y - b[1] + pad, ..i }).collect();
@@ -128,10 +130,14 @@ impl Designer {
 
     fn line_item(&self, i: usize) -> Item {
         let u = self.unit();
+        // The lines after the straight ones have a run of their own.
+        let bent = i >= 6;
+        let way = [Way::Elbow, Way::Elbow, Way::Curve, Way::Curve, Way::Arc, Way::Arc].get(i.wrapping_sub(6)).copied().unwrap_or_default();
+        let i = if bent { (i - 6) % 2 } else { i };
         let dash = [Dash::Solid, Dash::Solid, Dash::Solid, Dash::Dashed, Dash::Dotted, Dash::Solid][i];
         let (start, end) = [(Tip::None, Tip::None), (Tip::None, Tip::Arrow), (Tip::Arrow, Tip::Arrow), (Tip::None, Tip::None), (Tip::None, Tip::None), (Tip::Circle, Tip::Circle)][i];
         let stroke = Border { width: 6.0 * u, color: self.d().look.colors[2], dash };
-        crate::design::pptx_in::line_between([0.0, 0.0], [480.0 * u, 0.0], Line { stroke, start, end })
+        crate::design::pptx_in::line_between([0.0, 0.0], [480.0 * u, if bent && way != Way::Arc { 240.0 * u } else { 0.0 }], Line { stroke, start, end, way })
     }
 
     pub(super) fn rail(&mut self, ui: &mut Ui) {
@@ -303,18 +309,33 @@ impl Designer {
         let shapes: Vec<ShapeKind> = ShapeKind::ALL.iter().copied().filter(|k| on(2) && fits(k.label())).collect();
         if !shapes.is_empty() {
             any = true;
-            heading(ui, "Shapes");
+            // The overview shows the most used ones.
+            let few = kind == 0 && words.is_empty();
+            for (g, name) in ShapeKind::GROUPS.iter().enumerate() {
+            let mut shapes: Vec<ShapeKind> = shapes.iter().copied().filter(|k| k.group() == g).collect();
+            if few {
+                shapes = if g == 0 { vec![ShapeKind::Rect, ShapeKind::Ellipse, ShapeKind::Triangle, ShapeKind::Pill, ShapeKind::Hexagon, ShapeKind::Star5, ShapeKind::ArrowRight, ShapeKind::Bubble, ShapeKind::Heart, ShapeKind::Badge, ShapeKind::Tag, ShapeKind::Check] } else { Vec::new() };
+            }
+            if shapes.is_empty() {
+                continue;
+            }
+            heading(ui, if few { "Shapes" } else { name });
             tiles(ui, shapes.len(), 6, 40.0, |ui, i, rect, response| {
                 let t = tile_frame(ui, rect, &response, false);
-                paint_shape(ui, Rect::from_center_size(rect.center(), Vec2::splat(20.0)), shapes[i], theme::mix(p.soft, p.accent_text, t));
+                let [w, h] = shapes[i].proportions();
+                paint_shape(ui, Rect::from_center_size(rect.center(), vec2(w, h) * 20.0 / w.max(h).max(1.0)), shapes[i], theme::mix(p.soft, p.accent_text, t));
                 let response = response.on_hover_text(shapes[i].label());
                 self.use_tile(&response, |d| {
                     let u = d.unit();
                     let kind = shapes[i];
-                    let wide = matches!(kind, ShapeKind::ArrowRight | ShapeKind::ArrowLeft | ShapeKind::ArrowBoth | ShapeKind::Step | ShapeKind::Bubble | ShapeKind::RoundBubble | ShapeKind::Cloud | ShapeKind::Parallelogram | ShapeKind::Trapezoid);
-                    vec![Item::new(0.0, 0.0, if wide { 400.0 } else { 300.0 } * u, if wide { 240.0 } else { 300.0 } * u, Kind::Shape(Shape { kind, fill: Fill::Solid(look.colors[4]), text: d.inner_text(), ..Default::default() }))]
+                    let [w, h] = kind.proportions();
+                    vec![Item::new(0.0, 0.0, 300.0 * u * w, 300.0 * u * h, Kind::Shape(Shape { kind, fill: Fill::Solid(look.colors[4]), text: d.inner_text(), ..Default::default() }))]
                 });
             });
+            }
+            if few && widgets::button_ex(ui, None, &format!("All {} shapes", ShapeKind::ALL.len()), widgets::Kind::Ghost, true).clicked() {
+                self.kind = 2;
+            }
         }
         let lines: Vec<usize> = (0..LINES.len()).filter(|i| on(2) && fits(LINES[*i])).collect();
         if !lines.is_empty() {
@@ -325,6 +346,23 @@ impl Designer {
                 let ink = theme::mix(p.soft, p.accent_text, t);
                 let (a, b) = (rect.center() - vec2(12.0, 0.0), rect.center() + vec2(12.0, 0.0));
                 let kind = lines[i];
+                if kind >= 6 {
+                    let (a, b) = (rect.center() - vec2(11.0, 7.0), rect.center() + vec2(11.0, 7.0));
+                    let mut run: Vec<egui::Pos2> = match (kind - 6) / 2 {
+                        0 => vec![a, pos2(rect.center().x, a.y), pos2(rect.center().x, b.y), b],
+                        1 => (0..=16).map(|i| i as f32 / 16.0).map(|t| pos2(egui::lerp(a.x..=b.x, t), egui::lerp(a.y..=b.y, t * t * (3.0 - 2.0 * t)))).collect(),
+                        _ => (0..=16).map(|i| i as f32 / 16.0).map(|t| pos2(egui::lerp(a.x..=b.x, t), rect.center().y + 5.0 - 40.0 * t * (1.0 - t))).collect(),
+                    };
+                    if kind % 2 == 1 {
+                        let (end, before) = (run[run.len() - 1], run[run.len() - 2]);
+                        let d = (end - before).normalized();
+                        let side = vec2(-d.y, d.x);
+                        run.extend([end - d * 5.0 + side * 4.5, end, end - d * 5.0 - side * 4.5]);
+                    }
+                    ui.painter().add(Mark::line(run, Stroke::new(2.0, ink)));
+                    let response = response.on_hover_text(LINES[kind]);
+                    return self.use_tile(&response, |d| vec![d.line_item(kind)]);
+                }
                 match kind {
                     3 | 4 => _ = ui.painter().extend(Mark::dashed_line(&[a, b], Stroke::new(2.0, ink), if kind == 3 { 6.0 } else { 2.0 }, 3.5)),
                     _ => _ = ui.painter().line_segment([a, b], Stroke::new(2.0, ink)),
@@ -1112,16 +1150,16 @@ fn caption(ui: &Ui, rect: Rect, text: &str) {
     ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, rect.bottom() - 19.0), galley, p.soft);
 }
 
-fn chart_item(kind: ChartKind, look: &Look) -> Item {
-    let round = matches!(kind, ChartKind::Pie | ChartKind::Donut);
+pub(super) fn chart_item(kind: ChartKind, look: &Look) -> Item {
+    let round = kind.round();
     let c = look.colors;
-    let series = if round { vec![Series { name: "Share".into(), values: vec![45.0, 30.0, 15.0, 10.0] }] } else { vec![Series { name: "This year".into(), values: vec![42.0, 55.0, 61.0, 78.0] }, Series { name: "Last year".into(), values: vec![38.0, 41.0, 52.0, 57.0] }] };
+    let series = if round { vec![Series { name: "Share".into(), values: if matches!(kind, ChartKind::Rings | ChartKind::Funnel | ChartKind::Progress) { vec![92.0, 74.0, 58.0, 41.0] } else { vec![45.0, 30.0, 15.0, 10.0] } }] } else { vec![Series { name: "This year".into(), values: vec![42.0, 55.0, 61.0, 78.0] }, Series { name: "Last year".into(), values: vec![38.0, 41.0, 52.0, 57.0] }] };
     let labels = if round { ["North", "South", "East", "West"] } else { ["Q1", "Q2", "Q3", "Q4"] };
     let chart = Chart { kind, labels: labels.map(String::from).to_vec(), series, colors: vec![c[4], c[5], c[3], c[2]], ink: c[2], font: look.body.clone(), size: 26.0, legend: true, ..Default::default() };
     Item::new(0.0, 0.0, 900.0, 560.0, Kind::Chart(chart))
 }
 
-fn table_item(look: &Look) -> Item {
+pub(super) fn table_item(look: &Look) -> Item {
     let c = look.colors;
     let rows = [["Name", "Amount", "Status"], ["First", "120", "Done"], ["Second", "85", "Open"], ["Third", "240", "Done"]].map(|r| r.map(String::from).to_vec()).to_vec();
     let style = Style { font: look.body.clone(), size: 30.0, color: c[2], ..Default::default() };

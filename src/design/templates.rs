@@ -33,6 +33,12 @@ const LOOKS: &[(&str, [u32; 6], &str, &str)] = &[
     ("Classroom", [0xfbfcff, 0xe3ecff, 0x1d2a56, 0x66739c, 0x3d6bff, 0xffb703], "Segoe Print", "Segoe UI"),
     ("Rosé", [0xfdf5f3, 0xf6dcd7, 0x43202b, 0x8f6670, 0xb85d6f, 0xb98b4e], "Palatino Linotype", "Candara"),
     ("Regent", [0x0f1b33, 0x1c2c4e, 0xf7f3e8, 0xa9b2c8, 0xd8b36a, 0x7fa6d9], "Constantia", "Corbel"),
+    ("Blueprint", [0x0c3b70, 0x14508f, 0xf3f8ff, 0xa9c6e8, 0xffd23f, 0x6fd3ff], "Arial", "Arial"),
+    ("Comic", [0xfffef8, 0xffe9a8, 0x15131a, 0x6b6470, 0xffcf1a, 0xf0323c], "Impact", "Comic Sans MS"),
+    ("Postcard", [0xfbf5e9, 0xf0e2c8, 0x23364a, 0x7c8487, 0x1f7a8c, 0xe7795b], "Georgia", "Candara"),
+    ("Memphis", [0xfff9f2, 0xffd9e3, 0x1b1530, 0x726a86, 0xff5a78, 0x35c9b5], "Arial Black", "Trebuchet MS"),
+    ("Holiday", [0x0f3d3a, 0xa7d3c4, 0xfdf9ef, 0x8a6242, 0x2fa37c, 0xf6c453], "Georgia", "Candara"),
+    ("Quiz", [0x1c0f4a, 0x3a1f8c, 0xffffff, 0xb9a9ee, 0xd94bd0, 0xffd43b], "Segoe UI Black", "Segoe UI"),
 ];
 
 pub fn look_count() -> usize {
@@ -95,6 +101,8 @@ pub(super) struct Kit<'a> {
     /// What is behind everything.
     pub back: Fill,
     pub picture: (String, f32),
+    /// How a page of a presentation comes in.
+    pub way: Transition,
 }
 
 /// Fonts whose letters are already as strong as they should be.
@@ -108,7 +116,7 @@ pub(super) fn light(c: Rgb) -> bool {
 
 impl<'a> Kit<'a> {
     pub fn new(look: &'a Look) -> Self {
-        Kit { look, items: Vec::new(), assets: Assets::new(), size: [W, H], back: Fill::Solid(look.colors[BG]), picture: (String::new(), 1.0) }
+        Kit { look, items: Vec::new(), assets: Assets::new(), size: [W, H], back: Fill::Solid(look.colors[BG]), picture: (String::new(), 1.0), way: Transition::Fade }
     }
 
     pub fn c(&self, role: usize) -> Rgb {
@@ -240,6 +248,12 @@ impl<'a> Kit<'a> {
         self.push(super::pptx_in::line_between(a, b, Line { stroke: Border { width, color, dash: Dash::Solid }, ..Default::default() }))
     }
 
+    /// A line between two things.
+    pub fn link(&mut self, a: P, b: P, width: f32, role: usize, way: Way, end: Tip) -> &mut Item {
+        let color = self.c(role);
+        self.push(super::pptx_in::line_between(a, b, Line { stroke: Border { width, color, dash: Dash::Solid }, way, end, ..Default::default() }))
+    }
+
     pub fn chart(&mut self, b: [f32; 4], kind: ChartKind, labels: &[&str], series: &[(&str, &[f32])], size: f32) -> &mut Item {
         let colors = vec![self.c(ACCENT), self.c(SECOND), self.c(QUIET), self.c(INK)];
         let chart = Chart {
@@ -250,7 +264,7 @@ impl<'a> Kit<'a> {
             ink: self.c(INK),
             font: self.look.body.clone(),
             size,
-            legend: series.len() > 1 || matches!(kind, ChartKind::Pie | ChartKind::Donut),
+            legend: series.len() > 1 || matches!(kind, ChartKind::Pie | ChartKind::Donut | ChartKind::HalfDonut),
             ..Default::default()
         };
         self.push(Item::new(b[0], b[1], b[2], b[3], Kind::Chart(chart)))
@@ -917,7 +931,7 @@ const PLAIN: [Template; 15] = [
 /// All designs, the premium ones first.
 pub fn all() -> &'static [Template] {
     static ALL: OnceLock<Vec<Template>> = OnceLock::new();
-    ALL.get_or_init(|| premium::templates().into_iter().chain(PLAIN).collect())
+    ALL.get_or_init(|| premium::templates().into_iter().chain(super::fresh::templates()).chain(PLAIN).collect())
 }
 
 pub fn groups() -> Vec<&'static str> {
@@ -960,7 +974,7 @@ impl Template {
                     k.size = size;
                     draw(&mut k);
                     assets.append(&mut k.assets);
-                    let transition = if pages.len() > 1 { Transition::Fade } else { Transition::None };
+                    let transition = if pages.len() > 1 { k.way } else { Transition::None };
                     Slide { fill: k.back, picture: k.picture.0, picture_alpha: k.picture.1, items: k.items, transition, ..Default::default() }
                 });
                 let slides = slides.collect();

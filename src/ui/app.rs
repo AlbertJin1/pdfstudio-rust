@@ -240,6 +240,7 @@ impl App {
         let ctx = &cc.egui_ctx;
         let window = super::splash::window_handle(cc);
         super::splash::attach(window, ctx);
+        super::window::attach(window);
         // Binding the PDF engine (and unpacking it on the very first start) happens while the window is prepared.
         let (engine_tx, engine) = std::sync::mpsc::channel();
         let repaint = ctx.clone();
@@ -811,6 +812,15 @@ impl App {
         self.mode == Mode::Design && self.designer.as_ref().is_some_and(|d| d.presenting())
     }
 
+    /// Another tab was opened or the app is closing: slides must not stay on a screen by themselves.
+    fn end_presenting(&mut self, ctx: &egui::Context) {
+        if self.mode != Mode::Design
+            && let Some(designer) = self.designer.as_mut().filter(|d| d.showing())
+        {
+            designer.stop_presenting(ctx);
+        }
+    }
+
     fn toasts(&mut self, ctx: &egui::Context) {
         const MOVE: f32 = 0.24;
         const GAP: f32 = 10.0;
@@ -1155,6 +1165,7 @@ impl eframe::App for App {
             shell::title_bar(self, ui);
             shell::status_bar(self, ui);
         }
+        self.end_presenting(&ctx);
         let p = pal();
         match self.mode {
             Mode::Edit => {

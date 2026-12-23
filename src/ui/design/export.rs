@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::design::{Design, art, pdf, pptx, render, store};
+use crate::design::{Design, art, handout, pdf, pptx, render, store};
 use crate::prefs::Prefs;
 use crate::ui::app::{App, Mode};
 use crate::ui::icons::Icon;
@@ -17,6 +17,8 @@ enum Format {
     Pptx,
     Png,
     Jpg,
+    Gif,
+    Handout,
     Design,
 }
 
@@ -30,11 +32,13 @@ pub struct Export {
     quality: u8,
     clear: bool,
     open: bool,
+    sheet: handout::Sheet,
+    seconds: f32,
 }
 
 impl Export {
     pub fn new(design: &Design, page: usize, prefs: &Prefs) -> Self {
-        Self { design: design.clone(), page, format: Format::Pdf, only_this: false, scale: 1.0, quality: 90, clear: false, open: prefs.open_after_export }
+        Self { design: design.clone(), page, format: Format::Pdf, only_this: false, scale: 1.0, quality: 90, clear: false, sheet: Default::default(), seconds: 3.0, open: prefs.open_after_export }
     }
 
     fn slides(&self) -> Vec<usize> {
@@ -55,13 +59,15 @@ pub fn show(s: &mut Export, ctx: &egui::Context, app: &mut App) -> bool {
         Edit,
     }
     let mut go = Go::No;
-    let (_, close) = modals::dialog(ctx, "design-export", "Design Studio", "Export", 600.0, |ui| {
+    let (_, close) = modals::dialog(ctx, "design-export", "Design Studio", "Export", 620.0, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         for (format, title, note) in [
             (Format::Pdf, "PDF", "Sharp at every size, with real text and links. Best for printing and sending."),
             (Format::Pptx, "PowerPoint", "Texts, shapes, pictures and tables stay editable in PowerPoint."),
             (Format::Png, "PNG pictures", "One picture per slide without loss. Best for social media."),
             (Format::Jpg, "JPG pictures", "One smaller picture per slide."),
+            (Format::Gif, "Moving picture", "A GIF that shows one slide after the other, for chats and websites."),
+            (Format::Handout, "Handout", "A PDF to print, with several slides on a page or with your notes."),
             (Format::Design, "Design file", "The design with all its layers, for another computer."),
         ] {
             if widgets::choice_row(ui, s.format == format, title, note, |_| {}) {
@@ -88,6 +94,16 @@ pub fn show(s: &mut Export, ctx: &egui::Context, app: &mut App) -> bool {
                     widgets::quality(ui, &mut s.quality, 40..=100);
                 });
             }
+        }
+        if s.format == Format::Handout {
+            ui.horizontal(|ui| {
+                widgets::row_label(ui, "On a page");
+                let options: Vec<(handout::Sheet, String)> = handout::Sheet::ALL.iter().map(|o| (o.0, o.1.to_string())).collect();
+                widgets::select(ui, "export-sheet", &mut s.sheet, &options, 300.0);
+            });
+        }
+        if s.format == Format::Gif {
+            widgets::slider_row(ui, "Each slide", &mut s.seconds, 0.5..=10.0, Some(3.0), " s", 1);
         }
         if s.format != Format::Design {
             widgets::check(ui, &mut s.open, "Open it afterwards");
@@ -135,9 +151,11 @@ pub fn show(s: &mut Export, ctx: &egui::Context, app: &mut App) -> bool {
         Format::Pptx => ("pptx", "PowerPoint presentation"),
         Format::Png => ("png", "PNG picture"),
         Format::Jpg => ("jpg", "JPG picture"),
+        Format::Gif => ("gif", "GIF picture"),
+        Format::Handout => ("pdf", "PDF"),
         Format::Design => (store::EXT, "PDF Studio design"),
     };
-    let mut dialog = crate::ui::FileDialog::new().set_title("Export").add_filter(filter, &[ext]).set_file_name(format!("{name}.{ext}"));
+    let mut dialog = crate::ui::FileDialog::new().set_title("Export").add_filter(filter, &[ext]).set_file_name(format!("{name}{}.{ext}", if s.format == Format::Handout { " handout" } else { "" }));
     if !app.prefs.last_export_folder.is_empty() {
         dialog = dialog.set_directory(&app.prefs.last_export_folder);
     }
@@ -147,6 +165,7 @@ pub fn show(s: &mut Export, ctx: &egui::Context, app: &mut App) -> bool {
         app.prefs.last_export_folder = folder.display().to_string();
         app.save_prefs();
     }
+    let (sheet, seconds) = (s.sheet, s.seconds);
     let (format, scale, quality, clear, open) = (s.format, s.scale, s.quality, s.clear, s.open && s.format != Format::Design);
     app.spawn(ctx, "Exporting the design", move |progress| {
         art::fill_missing(&mut design);
@@ -161,6 +180,16 @@ pub fn show(s: &mut Export, ctx: &egui::Context, app: &mut App) -> bool {
             Format::Pptx => {
                 crate::paths::write_atomic(&path, &pptx::write(&design, &slides, step)?)?;
                 "Exported for PowerPoint".to_string()
+            }
+            Format::Handout => {
+                let pages = handout::make(&design, &slides, sheet, step)?;
+                let all: Vec<usize> = (0..pages.slides.len()).collect();
+                crate::paths::write_atomic(&path, &pdf::write(&pages, &all, |_| {})?)?;
+                "Handout saved".to_string()
+            }
+            Format::Gif => {
+                crate::paths::write_atomic(&path, &handout::gif(&design, &slides, seconds, step)?)?;
+                "Moving picture saved".to_string()
             }
             Format::Design => {
                 crate::paths::write_atomic(&path, &store::write(&design)?)?;

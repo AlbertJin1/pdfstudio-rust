@@ -4,6 +4,8 @@
 
 pub mod art;
 pub mod chart;
+mod fresh;
+pub mod handout;
 pub mod icons;
 pub mod library;
 pub mod merge;
@@ -16,6 +18,7 @@ pub mod qr;
 pub mod raster;
 pub mod render;
 pub mod shape;
+pub mod show;
 pub mod store;
 pub mod svg;
 pub mod templates;
@@ -52,6 +55,44 @@ pub enum Fill {
         angle: f32,
         radial: bool,
     },
+    /// Marks of one colour on another. The size is the distance from one mark to the next.
+    Pattern {
+        pattern: Pattern,
+        ink: Rgb,
+        paper: Rgb,
+        size: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Pattern {
+    #[default]
+    Dots,
+    Stripes,
+    Lines,
+    Grid,
+    Checks,
+    Zigzag,
+    Waves,
+    Crosses,
+    Triangles,
+    Confetti,
+}
+
+impl Pattern {
+    /// Name, and the pattern of PowerPoint that comes closest.
+    pub const ALL: [(Pattern, &'static str, &'static str); 10] = [
+        (Pattern::Dots, "Dots", "pct20"),
+        (Pattern::Stripes, "Stripes", "wdUpDiag"),
+        (Pattern::Lines, "Lines", "dkHorz"),
+        (Pattern::Grid, "Grid", "lgGrid"),
+        (Pattern::Checks, "Checks", "lgCheck"),
+        (Pattern::Zigzag, "Zigzag", "zigZag"),
+        (Pattern::Waves, "Waves", "wave"),
+        (Pattern::Crosses, "Crosses", "dotGrid"),
+        (Pattern::Triangles, "Triangles", "solidDmnd"),
+        (Pattern::Confetti, "Confetti", "lgConfetti"),
+    ];
 }
 
 impl Fill {
@@ -60,6 +101,7 @@ impl Fill {
             Fill::None => None,
             Fill::Solid(c) => Some(*c),
             Fill::Gradient { from, .. } => Some(*from),
+            Fill::Pattern { paper, .. } => Some(*paper),
         }
     }
 }
@@ -159,6 +201,44 @@ pub struct Line {
     pub stroke: Border,
     pub start: Tip,
     pub end: Tip,
+    pub way: Way,
+}
+
+/// How a line gets from one end to the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Way {
+    #[default]
+    Straight,
+    Elbow,
+    /// Always leaves up or down, as in a tree.
+    Tree,
+    /// Sideways, then one corner.
+    Corner,
+    Curve,
+    Arc,
+}
+
+impl Way {
+    pub const ALL: [(Way, &'static str); 6] = [(Way::Straight, "Straight"), (Way::Elbow, "With corners"), (Way::Tree, "Corners, up and down"), (Way::Corner, "One corner"), (Way::Curve, "Curved"), (Way::Arc, "Arc")];
+}
+
+/// The run of a line inside its box, which is turned by `angle`.
+pub fn line_path(way: Way, w: f32, h: f32, angle: f32) -> shape::Path {
+    use shape::Seg;
+    let y = h / 2.0;
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let (dx, dy) = (w * cos, w * sin);
+    // Corners follow the edges of the slide, however the line lies.
+    let turned = |p: P| [p[0] * cos + p[1] * sin, y - p[0] * sin + p[1] * cos];
+    let [a, b] = if dx.abs() >= dy.abs() && way != Way::Tree { [[dx / 2.0, 0.0], [dx / 2.0, dy]] } else { [[0.0, dy / 2.0], [dx, dy / 2.0]] }.map(turned);
+    let (start, end) = ([0.0, y], [w, y]);
+    match way {
+        Way::Straight => vec![Seg::Move(start), Seg::Line(end)],
+        Way::Corner => vec![Seg::Move(start), Seg::Line(turned([dx, 0.0])), Seg::Line(end)],
+        Way::Elbow | Way::Tree => vec![Seg::Move(start), Seg::Line(a), Seg::Line(b), Seg::Line(end)],
+        Way::Curve => vec![Seg::Move(start), Seg::Curve(a, b, end)],
+        Way::Arc => vec![Seg::Move(start), Seg::Curve([w * 0.25, y - w * 0.32], [w * 0.75, y - w * 0.32], end)],
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -244,6 +324,42 @@ pub enum Entrance {
     Rise,
     Pan,
     Pop,
+    Drop,
+    FromRight,
+    Shrink,
+    Spin,
+    Wipe,
+}
+
+impl Entrance {
+    pub const ALL: [(Entrance, &'static str); 10] = [
+        (Entrance::None, "None"),
+        (Entrance::Fade, "Fade in"),
+        (Entrance::Rise, "Rise"),
+        (Entrance::Drop, "Drop"),
+        (Entrance::Pan, "From the left"),
+        (Entrance::FromRight, "From the right"),
+        (Entrance::Pop, "Pop"),
+        (Entrance::Shrink, "Shrink"),
+        (Entrance::Spin, "Spin"),
+        (Entrance::Wipe, "Wipe"),
+    ];
+}
+
+/// Movement of a layer that never stops while its slide is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Motion {
+    #[default]
+    None,
+    Pulse,
+    Float,
+    Sway,
+    Spin,
+    Blink,
+}
+
+impl Motion {
+    pub const ALL: [(Motion, &'static str); 6] = [(Motion::None, "None"), (Motion::Pulse, "Pulse"), (Motion::Float, "Float"), (Motion::Sway, "Sway"), (Motion::Spin, "Turn"), (Motion::Blink, "Glow")];
 }
 
 /// One layer of a slide.
@@ -265,6 +381,11 @@ pub struct Item {
     pub group: Option<u64>,
     pub shadow: Option<Shadow>,
     pub entrance: Entrance,
+    /// Waits for a click before it comes in.
+    pub on_click: bool,
+    /// Seconds until it comes in.
+    pub delay: f32,
+    pub motion: Motion,
     pub link: String,
     pub kind: Kind,
 }
@@ -277,7 +398,7 @@ impl Default for Item {
 
 impl Item {
     pub fn new(x: f32, y: f32, w: f32, h: f32, kind: Kind) -> Self {
-        Self { id: new_id(), name: String::new(), x, y, w, h, angle: 0.0, opacity: 1.0, flip: [false; 2], locked: false, hidden: false, group: None, shadow: None, entrance: Entrance::None, link: String::new(), kind }
+        Self { id: new_id(), name: String::new(), x, y, w, h, angle: 0.0, opacity: 1.0, flip: [false; 2], locked: false, hidden: false, group: None, shadow: None, entrance: Entrance::None, on_click: false, delay: 0.0, motion: Motion::None, link: String::new(), kind }
     }
 
     /// Name in the layer list.
@@ -414,6 +535,9 @@ impl Item {
                 s.text.scale(k);
                 s.radius *= k;
                 s.border.width *= k;
+                if let Fill::Pattern { size, .. } = &mut s.fill {
+                    *size *= k;
+                }
             }
             Kind::Line(l) => l.stroke.width *= k,
             Kind::Picture(p) => {
@@ -438,6 +562,10 @@ impl Item {
                 Fill::Gradient { from, to, .. } => {
                     f(from);
                     f(to);
+                }
+                Fill::Pattern { ink, paper, .. } => {
+                    f(ink);
+                    f(paper);
                 }
             }
         }
@@ -494,10 +622,30 @@ pub enum Transition {
     Slide,
     Push,
     Zoom,
+    Morph,
+    Wipe,
+    Up,
+    Uncover,
+    Split,
+    Blinds,
+    Black,
 }
 
 impl Transition {
-    pub const ALL: [(Transition, &'static str); 5] = [(Transition::None, "None"), (Transition::Fade, "Fade"), (Transition::Slide, "Slide over"), (Transition::Push, "Push"), (Transition::Zoom, "Zoom")];
+    pub const ALL: [(Transition, &'static str); 12] = [
+        (Transition::None, "None"),
+        (Transition::Fade, "Fade"),
+        (Transition::Morph, "Match and move"),
+        (Transition::Slide, "Slide over"),
+        (Transition::Push, "Push"),
+        (Transition::Up, "Push up"),
+        (Transition::Uncover, "Uncover"),
+        (Transition::Wipe, "Wipe"),
+        (Transition::Split, "Open from the middle"),
+        (Transition::Blinds, "Blinds"),
+        (Transition::Zoom, "Zoom"),
+        (Transition::Black, "Through black"),
+    ];
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -511,13 +659,15 @@ pub struct Slide {
     pub items: Vec<Item>,
     pub notes: String,
     pub transition: Transition,
+    /// Goes on by itself after this many seconds; 0 waits for a click.
+    pub seconds: f32,
     /// Left out while presenting.
     pub skip: bool,
 }
 
 impl Default for Slide {
     fn default() -> Self {
-        Self { id: new_id(), fill: Fill::Solid([255; 3]), picture: String::new(), picture_alpha: 1.0, items: Vec::new(), notes: String::new(), transition: Transition::None, skip: false }
+        Self { id: new_id(), fill: Fill::Solid([255; 3]), picture: String::new(), picture_alpha: 1.0, items: Vec::new(), notes: String::new(), transition: Transition::None, seconds: 0.0, skip: false }
     }
 }
 
@@ -542,6 +692,10 @@ impl Slide {
             Fill::Gradient { from, to, .. } => {
                 f(from);
                 f(to);
+            }
+            Fill::Pattern { ink, paper, .. } => {
+                f(ink);
+                f(paper);
             }
         }
         self.items.iter_mut().for_each(|i| i.colors(f));
@@ -604,6 +758,8 @@ pub struct Design {
     pub pt: f32,
     pub look: Look,
     pub slides: Vec<Slide>,
+    /// Presenting starts again after the last slide.
+    pub repeat: bool,
     /// Pictures the user added, newest first.
     pub uploads: Vec<String>,
     #[serde(skip)]
@@ -612,7 +768,7 @@ pub struct Design {
 
 impl Default for Design {
     fn default() -> Self {
-        Self { id: format!("{:x}", new_id()), name: "Untitled design".into(), size: [1920.0, 1080.0], pt: 0.5, look: Look::default(), slides: vec![Slide::default()], uploads: Vec::new(), assets: Assets::new() }
+        Self { id: format!("{:x}", new_id()), name: "Untitled design".into(), size: [1920.0, 1080.0], pt: 0.5, look: Look::default(), slides: vec![Slide::default()], repeat: false, uploads: Vec::new(), assets: Assets::new() }
     }
 }
 

@@ -5,7 +5,7 @@ use ab_glyph::{Font, OutlineCurve};
 use super::raster::{self, Canvas, Polys};
 use super::shape::{self, Path, Seg};
 use super::text::{Effect, Layout, SKEW, Text};
-use super::{Adjust, Assets, Border, Dash, Fill, Item, Kind, P, Rgb, Slide, Tip};
+use super::{Adjust, Assets, Border, Dash, Fill, Item, Kind, P, Pattern, Rgb, Slide, Tip};
 
 /// One drawing step, in the coordinates of the unturned layer.
 #[derive(Clone, Debug)]
@@ -99,29 +99,159 @@ fn picture_ops(p: &super::Picture, w: f32, h: f32) -> Vec<Op> {
     out
 }
 
-fn line_ops(l: &super::Line, w: f32, h: f32) -> Vec<Op> {
-    let (y, t) = (h / 2.0, l.stroke.width.max(0.5));
+fn line_ops(l: &super::Line, w: f32, h: f32, angle: f32) -> Vec<Op> {
+    let t = l.stroke.width.max(0.5);
+    let mut path = super::line_path(l.way, w, h, angle);
     let mut out = Vec::new();
-    let mut ends = [0.0, w];
+    let size = (t * 3.4).max(t + 6.0).min(w.max(1.0));
+    let last = path.len() - 1;
+    // Each end with the direction the line leaves it.
+    let point = |s: &Seg| match *s {
+        Seg::Move(p) | Seg::Line(p) | Seg::Curve(_, _, p) => p,
+        Seg::Close => [0.0; 2],
+    };
+    let toward = [
+        match path[1] {
+            Seg::Curve(a, _, _) => a,
+            s => point(&s),
+        },
+        match path[last] {
+            Seg::Curve(_, b, _) => b,
+            _ => point(&path[last - 1]),
+        },
+    ];
     for (i, tip) in [l.start, l.end].into_iter().enumerate() {
-        let (at, dir) = if i == 0 { (0.0, 1.0) } else { (w, -1.0) };
-        let size = (t * 3.4).max(t + 6.0).min(w.max(1.0));
+        let at = point(&path[if i == 0 { 0 } else { last }]);
+        let other = point(&path[if i == 0 { last } else { 0 }]);
+        let mut d = [toward[i][0] - at[0], toward[i][1] - at[1]];
+        let mut long = d[0].hypot(d[1]);
+        if long < 0.5 {
+            d = [other[0] - at[0], other[1] - at[1]];
+            long = d[0].hypot(d[1]).max(0.01);
+        }
+        let d = [d[0] / long, d[1] / long];
+        let on = |along: f32, side: f32| [at[0] + d[0] * along - d[1] * side, at[1] + d[1] * along + d[0] * side];
         let solid = |path| Op::Fill { path, fill: Fill::Solid(l.stroke.color), alpha: 1.0 };
-        match tip {
-            Tip::None => {}
+        let cut = match tip {
+            Tip::None => 0.0,
             Tip::Arrow => {
-                out.push(solid(vec![Seg::Move([at, y]), Seg::Line([at + dir * size, y - size * 0.55]), Seg::Line([at + dir * size, y + size * 0.55]), Seg::Close]));
-                ends[i] = at + dir * size * 0.8;
+                out.push(solid(vec![Seg::Move(at), Seg::Line(on(size, -size * 0.55)), Seg::Line(on(size, size * 0.55)), Seg::Close]));
+                size * 0.8
             }
             Tip::Circle => {
                 let r = size * 0.45;
-                out.push(solid(shape::ellipse(at + dir * r - r, y - r, 2.0 * r, 2.0 * r, false)));
-                ends[i] = at + dir * r;
+                let c = on(r, 0.0);
+                out.push(solid(shape::ellipse(c[0] - r, c[1] - r, 2.0 * r, 2.0 * r, false)));
+                r
             }
-            Tip::Bar => out.push(solid(shape::round_rect(at.min(at + dir * t), y - size * 0.6, t, size * 1.2, 0.0))),
+            Tip::Bar => {
+                out.push(solid(vec![Seg::Move(on(0.0, -size * 0.6)), Seg::Line(on(t, -size * 0.6)), Seg::Line(on(t, size * 0.6)), Seg::Line(on(0.0, size * 0.6)), Seg::Close]));
+                0.0
+            }
+        };
+        if cut > 0.0 {
+            let new = on(cut.min(long), 0.0);
+            match &mut path[if i == 0 { 0 } else { last }] {
+                Seg::Move(p) | Seg::Line(p) | Seg::Curve(_, _, p) => *p = new,
+                Seg::Close => {}
+            }
         }
     }
-    out.insert(0, Op::Stroke { path: vec![Seg::Move([ends[0], y]), Seg::Line([ends[1], y])], border: Border { width: t, ..l.stroke }, round: l.stroke.dash == Dash::Dotted, alpha: 1.0 });
+    out.insert(0, Op::Stroke { path, border: Border { width: t, ..l.stroke }, round: l.stroke.dash == Dash::Dotted, alpha: 1.0 });
+    out
+}
+
+/// The marks of a pattern over a box.
+pub fn pattern(kind: Pattern, size: f32, b: [f32; 4]) -> Path {
+    let (w, h) = ((b[2] - b[0]).max(0.0), (b[3] - b[1]).max(0.0));
+    // Never more marks than anybody can see.
+    let s = size.max(8.0).max((w * h / 40_000.0).sqrt());
+    let mut out = Path::new();
+    let mut shape = |points: &[P]| {
+        out.extend(points.iter().enumerate().map(|(i, p)| if i == 0 { Seg::Move(*p) } else { Seg::Line(*p) }));
+        out.push(Seg::Close);
+    };
+    let (columns, rows) = ((w / s).ceil() as i32 + 1, (h / s).ceil() as i32 + 1);
+    let at = |c: f32, r: f32| [b[0] + c * s, b[1] + r * s];
+    let square = |x: f32, y: f32, w: f32, h: f32| [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+    match kind {
+        Pattern::Stripes => {
+            let step = s * std::f32::consts::SQRT_2;
+            for i in 0..((w + h) / step).ceil() as i32 + 1 {
+                let x = b[0] + i as f32 * step;
+                shape(&[[x, b[1]], [x + step * 0.42, b[1]], [x + step * 0.42 - h, b[3]], [x - h, b[3]]]);
+            }
+        }
+        Pattern::Lines => (0..rows).for_each(|r| shape(&square(b[0], b[1] + (r as f32 + 0.3) * s, w, s * 0.34))),
+        Pattern::Grid => {
+            let t = (s * 0.06).max(0.8);
+            (0..rows).for_each(|r| shape(&square(b[0], b[1] + r as f32 * s - t / 2.0, w, t)));
+            (0..columns).for_each(|c| shape(&square(b[0] + c as f32 * s - t / 2.0, b[1], t, h)));
+        }
+        Pattern::Checks => {
+            for r in 0..rows {
+                for c in (0..columns).filter(|c| (c + r) % 2 == 0) {
+                    let p = at(c as f32, r as f32);
+                    shape(&square(p[0], p[1], s, s));
+                }
+            }
+        }
+        Pattern::Zigzag | Pattern::Waves => {
+            let fine = if kind == Pattern::Waves { 8 } else { 1 };
+            for r in 0..=rows {
+                let edge = |down: f32| {
+                    (0..=columns * 2 * fine).map(move |i| {
+                        let t = i as f32 / fine as f32;
+                        let up = if kind == Pattern::Waves { (t * std::f32::consts::PI).cos() * 0.5 } else { (t % 2.0 - 1.0).abs() - 0.5 };
+                        [b[0] + t * s * 0.5, b[1] + (r as f32 + up * 0.5 + down) * s]
+                    })
+                };
+                shape(&edge(-0.14).chain(edge(0.14).rev()).collect::<Vec<_>>());
+            }
+        }
+        Pattern::Crosses => {
+            for r in 0..rows * 2 {
+                for c in 0..columns {
+                    let p = at(c as f32 + if r % 2 == 0 { 0.25 } else { 0.75 }, r as f32 * 0.5 + 0.25);
+                    let (l, t) = (s * 0.17, s * 0.045);
+                    shape(&[[p[0] - l, p[1] - t], [p[0] - t, p[1] - t], [p[0] - t, p[1] - l], [p[0] + t, p[1] - l], [p[0] + t, p[1] - t], [p[0] + l, p[1] - t], [p[0] + l, p[1] + t], [p[0] + t, p[1] + t], [p[0] + t, p[1] + l], [p[0] - t, p[1] + l], [p[0] - t, p[1] + t], [p[0] - l, p[1] + t]]);
+                }
+            }
+        }
+        Pattern::Triangles => {
+            for r in 0..rows {
+                for c in 0..columns {
+                    let p = at(c as f32 + if r % 2 == 0 { 0.0 } else { 0.5 } - 0.25, r as f32);
+                    shape(&[[p[0] + s * 0.5, p[1] + s * 0.2], [p[0] + s * 0.82, p[1] + s * 0.78], [p[0] + s * 0.18, p[1] + s * 0.78]]);
+                }
+            }
+        }
+        Pattern::Dots => {
+            for r in 0..rows * 2 {
+                for c in 0..columns {
+                    let p = at(c as f32 + if r % 2 == 0 { 0.25 } else { 0.75 }, r as f32 * 0.5 + 0.25);
+                    let d = s * 0.12;
+                    out.extend(shape::ellipse(p[0] - d, p[1] - d, d * 2.0, d * 2.0, false));
+                }
+            }
+        }
+        Pattern::Confetti => {
+            for r in 0..rows {
+                for c in 0..columns {
+                    // Scattered, but the same every time.
+                    let mut n = (r as u32).wrapping_mul(374_761_393) ^ (c as u32 + 7).wrapping_mul(668_265_263);
+                    let mut next = || {
+                        n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177) ^ (n >> 16);
+                        (n % 1000) as f32 / 1000.0
+                    };
+                    let (x, y, turn, long) = (next(), next(), next() * std::f32::consts::PI, 0.1 + next() * 0.14);
+                    let p = at(c as f32 + x * 0.7 + 0.15, r as f32 + y * 0.7 + 0.15);
+                    let (sin, cos) = turn.sin_cos();
+                    shape(&[[-long, -0.05], [long, -0.05], [long, 0.05], [-long, 0.05]].map(|q| [p[0] + (q[0] * cos - q[1] * sin) * s, p[1] + (q[0] * sin + q[1] * cos) * s]));
+                }
+            }
+        }
+    }
     out
 }
 
@@ -162,7 +292,7 @@ pub fn ops(item: &Item) -> Vec<Op> {
             }
             out
         }
-        Kind::Line(l) => line_ops(l, w, h),
+        Kind::Line(l) => line_ops(l, w, h, item.angle),
         Kind::Picture(p) => picture_ops(p, w, h),
         Kind::Icon(i) => {
             let k = w.min(h) / 24.0;
@@ -219,7 +349,9 @@ pub fn ops(item: &Item) -> Vec<Op> {
 
 /// Drawing steps of the background of a slide.
 pub fn background(slide: &Slide, assets: &Assets, size: P) -> Vec<Op> {
-    let whole = shape::round_rect(0.0, 0.0, size[0], size[1], 0.0);
+    // A little over the edge, so that nothing shines through where a pixel is only half covered.
+    const OVER: f32 = 4.0;
+    let whole = shape::round_rect(-OVER, -OVER, size[0] + 2.0 * OVER, size[1] + 2.0 * OVER, 0.0);
     let mut out = vec![Op::Fill { path: whole.clone(), fill: Fill::Solid([255; 3]), alpha: 1.0 }];
     if slide.fill != Fill::None {
         out.push(Op::Fill { path: whole.clone(), fill: slide.fill, alpha: 1.0 });
@@ -263,9 +395,23 @@ fn float(c: Rgb) -> [f32; 3] {
 
 fn paint(canvas: &mut Canvas, polys: &Polys, xf: &Xf, fill: &Fill, bounds: [f32; 4], alpha: f32) {
     let Some(mask) = raster::mask(polys, canvas.w, canvas.h) else { return };
+    if let Fill::Pattern { pattern: kind, ink, paper, size } = *fill {
+        paint(canvas, polys, xf, &Fill::Solid(paper), bounds, alpha);
+        let marks = raster::polys(&shape::map(&pattern(kind, size, bounds), |p| xf.at(p)), 0.4);
+        let Some(marks) = raster::mask(&marks, canvas.w, canvas.h) else { return };
+        for y in mask.y.max(marks.y)..(mask.y + mask.h).min(marks.y + marks.h) {
+            for x in mask.x.max(marks.x)..(mask.x + mask.w).min(marks.x + marks.w) {
+                let a = mask.a[(y - mask.y) * mask.w + x - mask.x] * marks.a[(y - marks.y) * marks.w + x - marks.x] * alpha;
+                if a > 0.002 {
+                    canvas.blend(x, y, float(ink), a);
+                }
+            }
+        }
+        return;
+    }
     let back = xf.inverse();
     let shade: Box<dyn Fn(usize, usize) -> [f32; 3]> = match *fill {
-        Fill::None => return,
+        Fill::None | Fill::Pattern { .. } => return,
         Fill::Solid(c) => {
             let c = float(c);
             Box::new(move |_, _| c)

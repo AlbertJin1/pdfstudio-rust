@@ -705,6 +705,212 @@ parts! {
         let (a, b) = (k.c(ACCENT), k.c(BG));
         k.shape(ShapeKind::Ellipse, [0.0, 0.0, 700.0, 700.0], Fill::Gradient { from: a, to: b, angle: 0.0, radial: true }, 0.0).faded(0.6);
     };
+    "Headings" "Title on a banner" "ribbon headline" |k| {
+        k.label(ShapeKind::Banner, [0.0, 0.0, 1000.0, 190.0], ACCENT, 0.0, "", 40.0);
+        let on = k.on(ACCENT);
+        k.words(170.0, 30.0, 660.0, "Grand opening", 78.0, on, true).mid();
+    };
+    "Headings" "Boxed letters" "blocks spelled" |k| {
+        for (i, l) in "HELLO".chars().enumerate() {
+            let role = if i % 2 == 0 { ACCENT } else { SECOND };
+            k.label(ShapeKind::Rect, [i as f32 * 176.0, 0.0, 160.0, 160.0], role, 28.0, &l.to_string(), 96.0).turned(if i % 2 == 0 { -4.0 } else { 4.0 });
+        }
+    };
+    "Cards" "Sticky notes" "post it ideas brainstorm" |k| {
+        for (i, (role, t, a)) in [(ACCENT, "Ask ten customers", -3.0), (SECOND, "Test the new shelf", 2.0), (SURFACE, "Call the printer", -1.5)].into_iter().enumerate() {
+            k.label(ShapeKind::Page, [i as f32 * 320.0, 0.0, 290.0, 290.0], role, 0.0, t, 38.0).turned(a).shade(26.0, 12.0, 0.22);
+        }
+    };
+    "Cards" "Hint with pointer" "tooltip label callout" |k| {
+        k.label(ShapeKind::Label, [0.0, 0.0, 460.0, 150.0], INK, 24.0, "Look right here", 38.0);
+    };
+    "Cards" "Thought" "bubble idea dream" |k| {
+        k.label(ShapeKind::Thought, [0.0, 0.0, 620.0, 400.0], SURFACE, 0.0, "", 40.0);
+        k.head(110.0, 100.0, 400.0, "What if we simply asked?", 46.0, INK).mid();
+    };
+    "Cards" "Torn note" "paper message" |k| {
+        k.label(ShapeKind::TornPaper, [0.0, 0.0, 560.0, 420.0], SURFACE, 0.0, "", 40.0).shade(34.0, 14.0, 0.2);
+        k.head(48.0, 48.0, 460.0, "Do not forget", 50.0, INK);
+        k.say(48.0, 134.0, 460.0, "Keys to the back door\nInvoice for March\nFlowers for Lina", 32.0, QUIET).list(List::Bullets);
+    };
+    "Numbers" "Rings of goals" "radial progress chart" |k| {
+        k.chart([0.0, 0.0, 460.0, 460.0], ChartKind::Rings, &["Sales", "Service", "Stock"], &[("Reached", &[86.0, 64.0, 42.0])], 24.0);
+        for (i, (t, role)) in [("Sales", ACCENT), ("Service", SECOND), ("Stock", QUIET)].into_iter().enumerate() {
+            let y = 120.0 + i as f32 * 80.0;
+            k.block([510.0, y + 6.0, 32.0, 32.0], role, 10.0);
+            k.say(564.0, y, 260.0, t, 34.0, INK).strong();
+        }
+    };
+    "Numbers" "Goals" "progress bars percent" |k| {
+        k.block([0.0, 0.0, 700.0, 460.0], SURFACE, 36.0);
+        k.head(44.0, 36.0, 600.0, "Where we are", 44.0, INK);
+        let c = k.chart([44.0, 120.0, 612.0, 310.0], ChartKind::Progress, &["Plan", "Build", "Launch"], &[("Done", &[100.0, 68.0, 24.0])], 27.0);
+        if let Kind::Chart(c) = &mut c.kind {
+            c.unit[1] = "%".into();
+        }
+    };
+    "Numbers" "Radar" "spider web skills compare" |k| {
+        k.chart([0.0, 0.0, 720.0, 560.0], ChartKind::Radar, &["Price", "Quality", "Service", "Range", "Location", "Speed"], &[("We", &[8.0, 9.0, 9.0, 6.0, 7.0, 8.0]), ("They", &[9.0, 6.0, 5.0, 8.0, 8.0, 6.0])], 26.0);
+    };
+    "Numbers" "Rated out of ten" "score scale" |k| {
+        for i in 0..10 {
+            k.block([i as f32 * 74.0, 0.0, 62.0, 96.0], if i < 8 { ACCENT } else { SURFACE }, 18.0);
+        }
+        k.head(770.0, -4.0, 300.0, "8/10", 84.0, INK);
+    };
+    "Diagrams" "Mind map" "ideas branches hub" |k| {
+        let leaves = [([0.0, 0.0], "Product"), ([0.0, 220.0], "Price"), ([0.0, 440.0], "Place"), ([1000.0, 0.0], "People"), ([1000.0, 220.0], "Process"), ([1000.0, 440.0], "Promise")];
+        for (p, _) in leaves {
+            let left = p[0] < 1.0;
+            k.link([if left { 510.0 } else { 790.0 }, 275.0], [if left { 300.0 } else { 1000.0 }, p[1] + 55.0], 6.0, QUIET, Way::Curve, Tip::None);
+        }
+        k.label(ShapeKind::Ellipse, [500.0, 145.0, 300.0, 260.0], ACCENT, 0.0, "The idea", 46.0);
+        for (i, (p, t)) in leaves.into_iter().enumerate() {
+            k.label(ShapeKind::Pill, [p[0], p[1], 300.0, 110.0], if i % 2 == 0 { SURFACE } else { SECOND }, 0.0, t, 34.0);
+        }
+    };
+    "Diagrams" "Flow chart" "decision yes no process" |k| {
+        k.label(ShapeKind::Pill, [300.0, 0.0, 320.0, 100.0], INK, 0.0, "Order comes in", 30.0);
+        k.link([460.0, 100.0], [460.0, 170.0], 5.0, QUIET, Way::Straight, Tip::Arrow);
+        k.label(ShapeKind::Diamond, [290.0, 170.0, 340.0, 230.0], ACCENT, 0.0, "In stock?", 32.0);
+        k.link([290.0, 285.0], [140.0, 480.0], 5.0, QUIET, Way::Corner, Tip::Arrow);
+        k.link([630.0, 285.0], [780.0, 480.0], 5.0, QUIET, Way::Corner, Tip::Arrow);
+        k.say(170.0, 232.0, 100.0, "Yes", 28.0, INK).strong();
+        k.say(660.0, 232.0, 100.0, "No", 28.0, INK).strong();
+        k.label(ShapeKind::Rect, [0.0, 480.0, 280.0, 120.0], SURFACE, 22.0, "Pack and send", 30.0);
+        k.label(ShapeKind::Rect, [640.0, 480.0, 280.0, 120.0], SURFACE, 22.0, "Order more", 30.0);
+    };
+    "Diagrams" "Target" "goal circles aim" |k| {
+        for (i, (role, t)) in [(SURFACE, "Everyone"), (SECOND, "Interested"), (ACCENT, "Ready")].into_iter().enumerate() {
+            let d = 560.0 - i as f32 * 180.0;
+            k.shape(ShapeKind::Ellipse, [(560.0 - d) / 2.0, 560.0 - d, d, d], Fill::Solid(k.c(role)), 0.0);
+            let on = k.on(role);
+            k.words(130.0, 580.0 - d + if i == 2 { 60.0 } else { 14.0 }, 300.0, t, 32.0, on, false).mid().strong();
+        }
+    };
+    "Diagrams" "Stairs" "growth steps up" |k| {
+        for (i, t) in ["Learn", "Try", "Improve", "Master"].into_iter().enumerate() {
+            let h = 130.0 + i as f32 * 110.0;
+            k.block([i as f32 * 230.0, 460.0 - h, 220.0, h], if i == 3 { ACCENT } else { SURFACE }, 16.0);
+            let on = k.on(if i == 3 { ACCENT } else { SURFACE });
+            k.words(i as f32 * 230.0 + 10.0, 486.0 - h, 200.0, t, 34.0, on, false).mid().strong();
+        }
+        k.link([30.0, 250.0], [700.0, -40.0], 7.0, SECOND, Way::Curve, Tip::Arrow);
+    };
+    "Diagrams" "Gears" "teamwork machine parts" |k| {
+        for (b, role, icon) in [([0.0, 120.0, 340.0, 340.0], ACCENT, "Person"), ([296.0, 0.0, 250.0, 250.0], SECOND, "Lightning"), ([330.0, 262.0, 200.0, 200.0], INK, "Star")] {
+            k.shape(ShapeKind::Gear, b, Fill::Solid(k.c(role)), 0.0);
+            let (c, s) = (k.c(role), b[2] * 0.17);
+            k.icon(b[0] + (b[2] - s) / 2.0, b[1] + (b[3] - s) / 2.0, s, icon, c);
+        }
+    };
+    "Diagrams" "Project plan" "gantt bars weeks schedule roadmap" |k| {
+        for w in 0..6 {
+            k.say(300.0 + w as f32 * 140.0, 0.0, 140.0, &format!("Week {}", w + 1), 24.0, QUIET).mid();
+            k.line([300.0 + w as f32 * 140.0, 44.0], [300.0 + w as f32 * 140.0, 440.0], 2.0, SURFACE);
+        }
+        for (i, (t, from, long, role)) in [("Research", 0.0, 2.0, ACCENT), ("Design", 1.0, 2.5, SECOND), ("Build", 2.5, 2.5, INK), ("Launch", 5.0, 1.0, ACCENT)].into_iter().enumerate() {
+            let y = 64.0 + i as f32 * 96.0;
+            k.say(0.0, y + 14.0, 280.0, t, 32.0, INK).strong();
+            k.block([300.0 + from * 140.0 + 6.0, y, long * 140.0 - 12.0, 70.0], role, 35.0);
+        }
+    };
+    "Diagrams" "Data and cloud" "server storage database technology" |k| {
+        k.label(ShapeKind::Cloud, [330.0, 0.0, 380.0, 230.0], ACCENT, 0.0, "", 30.0);
+        let on = k.on(ACCENT);
+        k.words(370.0, 104.0, 300.0, "Cloud", 44.0, on, true).mid();
+        for (i, t) in ["Shop", "Stock", "Office"].into_iter().enumerate() {
+            let x = i as f32 * 400.0;
+            k.link([520.0, 236.0], [x + 120.0, 380.0], 5.0, QUIET, Way::Tree, Tip::Arrow);
+            k.shape(ShapeKind::Cylinder, [x + 40.0, 390.0, 160.0, 180.0], Fill::Solid(k.c(if i == 1 { SECOND } else { INK })), 0.0);
+            k.say(x, 590.0, 240.0, t, 30.0, INK).mid().strong();
+        }
+    };
+    "People" "Persona" "customer profile target group" |k| {
+        k.block([0.0, 0.0, 900.0, 480.0], SURFACE, 40.0);
+        k.art([44.0, 44.0, 260.0, 260.0], Art::Eva, ShapeKind::Squircle, 0.0);
+        k.head(44.0, 326.0, 280.0, "Lea, 34", 44.0, INK);
+        k.say(44.0, 384.0, 280.0, "Shops on Saturdays", 26.0, QUIET);
+        for (i, (t, s)) in [("Wants", "Fresh food without a long search"), ("Worries", "Prices that change every week"), ("Finds us", "Through friends and the leaflet")].into_iter().enumerate() {
+            let y = 48.0 + i as f32 * 136.0;
+            k.tag(370.0, y, 480.0, &t.to_uppercase(), 22.0, ACCENT);
+            k.say(370.0, y + 36.0, 480.0, s, 31.0, INK);
+        }
+    };
+    "People" "Speakers in a talk" "chat dialogue conversation" |k| {
+        for (i, (art, t)) in [(Art::Ben, "How long will it take?"), (Art::Cora, "Two weeks, maybe less."), (Art::Ben, "Perfect, let us start.")].into_iter().enumerate() {
+            let (y, own) = (i as f32 * 150.0, i % 2 == 1);
+            k.art([if own { 744.0 } else { 0.0 }, y, 96.0, 96.0], art, ShapeKind::Ellipse, 0.0);
+            k.label(ShapeKind::Rect, [if own { 200.0 } else { 120.0 }, y, 520.0, 110.0], if own { ACCENT } else { SURFACE }, 36.0, t, 33.0);
+        }
+    };
+    "Promotion" "Seal of quality" "guarantee premium badge" |k| {
+        k.shape(ShapeKind::Seal, [0.0, 0.0, 380.0, 380.0], Fill::Solid(k.c(ACCENT)), 0.0);
+        k.ring(ShapeKind::Ellipse, [48.0, 48.0, 284.0, 284.0], 4.0, BG, 0.0);
+        let on = k.on(ACCENT);
+        k.words(60.0, 112.0, 260.0, "100%", 84.0, on, true).mid();
+        k.words(60.0, 212.0, 260.0, "GUARANTEE", 27.0, on, false).mid().strong().spacing(90.0);
+        for x in [70.0, 210.0] {
+            k.shape(ShapeKind::Bookmark, [x, 360.0, 100.0, 130.0], Fill::Solid(k.c(SECOND)), 0.0).turned(if x < 100.0 { 12.0 } else { -12.0 });
+        }
+        k.items.rotate_right(2);
+    };
+    "Promotion" "Shout" "flash sale wow burst" |k| {
+        k.shape(ShapeKind::Shout, [16.0, 18.0, 520.0, 420.0], Fill::Solid(k.c(INK)), 0.0);
+        k.shape(ShapeKind::Shout, [0.0, 0.0, 520.0, 420.0], Fill::Solid(k.c(SECOND)), 0.0);
+        let on = k.on(SECOND);
+        k.words(70.0, 142.0, 380.0, "WOW!", 100.0, on, true).mid().turned(-8.0);
+    };
+    "Promotion" "Loyalty card" "stamps coffee free" |k| {
+        k.block([0.0, 0.0, 840.0, 460.0], INK, 40.0);
+        k.head(52.0, 40.0, 740.0, "Your tenth coffee is free", 48.0, BG);
+        for i in 0..10 {
+            let (x, y) = (52.0 + (i % 5) as f32 * 150.0, 140.0 + (i / 5) as f32 * 150.0);
+            k.block([x, y, 124.0, 124.0], if i == 9 { SECOND } else { ACCENT }, 62.0).faded(if i < 4 || i == 9 { 1.0 } else { 0.35 });
+            let c = k.on(if i == 9 { SECOND } else { ACCENT });
+            k.icon(x + 36.0, y + 36.0, 52.0, if i == 9 { "Gift" } else { "Coffee" }, c);
+        }
+    };
+    "Tables" "Week strip" "calendar days plan" |k| {
+        for (i, d) in MONTH.into_iter().enumerate() {
+            let (x, on) = (i as f32 * 150.0, i == 3);
+            k.block([x, 0.0, 134.0, 190.0], if on { ACCENT } else { SURFACE }, 34.0);
+            let c = if on { k.on(ACCENT) } else { k.c(INK) };
+            k.words(x, 34.0, 134.0, d, 28.0, c, false).mid();
+            k.words(x, 82.0, 134.0, &(14 + i).to_string(), 58.0, c, true).mid();
+        }
+    };
+    "Decoration" "Pattern band" "stripes border strip" |k| {
+        let fill = Fill::Pattern { pattern: Pattern::Triangles, ink: k.c(BG), paper: k.c(ACCENT), size: 60.0 };
+        k.shape(ShapeKind::Rect, [0.0, 0.0, 1200.0, 120.0], fill, 0.0);
+    };
+    "Decoration" "Playful shapes" "memphis geometric" |k| {
+        let dots = Fill::Pattern { pattern: Pattern::Dots, ink: k.c(INK), paper: k.c(SECOND), size: 34.0 };
+        k.shape(ShapeKind::HalfCircle, [0.0, 90.0, 320.0, 160.0], dots, 0.0).turned(-20.0);
+        k.shape(ShapeKind::Triangle, [340.0, 0.0, 200.0, 180.0], Fill::Solid(k.c(ACCENT)), 0.0).turned(14.0);
+        let lines = Fill::Pattern { pattern: Pattern::Stripes, ink: k.c(ACCENT), paper: k.c(SURFACE), size: 26.0 };
+        k.shape(ShapeKind::Ellipse, [560.0, 80.0, 180.0, 180.0], lines, 0.0);
+        k.ring(ShapeKind::Ellipse, [300.0, 200.0, 110.0, 110.0], 18.0, INK, 0.0);
+    };
+    "Decoration" "Flowers" "spring garden blossoms" |k| {
+        for (x, y, d, role) in [(0.0, 60.0, 260.0, ACCENT), (230.0, 0.0, 180.0, SECOND), (380.0, 130.0, 220.0, ACCENT), (200.0, 210.0, 140.0, SURFACE)] {
+            k.shape(ShapeKind::Flower, [x, y, d, d], Fill::Solid(k.c(role)), 0.0).turned(x * 0.1);
+            let m = d * 0.26;
+            k.shape(ShapeKind::Ellipse, [x + (d - m) / 2.0, y + (d - m) / 2.0, m, m], Fill::Solid(k.c(if role == SECOND { ACCENT } else { SECOND })), 0.0);
+        }
+    };
+    "Decoration" "Sun and clouds" "sky weather summer" |k| {
+        k.shape(ShapeKind::Sun, [260.0, 0.0, 300.0, 300.0], Fill::Solid(k.c(SECOND)), 0.0);
+        k.shape(ShapeKind::Cloud, [0.0, 130.0, 420.0, 230.0], Fill::Solid(k.c(SURFACE)), 0.0).shade(24.0, 8.0, 0.12);
+        k.shape(ShapeKind::Cloud, [450.0, 210.0, 280.0, 150.0], Fill::Solid(k.c(SURFACE)), 0.0).shade(24.0, 8.0, 0.12);
+    };
+    "Decoration" "Postage stamps" "travel letter mail" |k| {
+        for (i, (art, a)) in [(Art::Dunes, -5.0), (Art::Sea, 4.0)].into_iter().enumerate() {
+            let x = i as f32 * 330.0;
+            k.shape(ShapeKind::Stamp, [x, 0.0, 300.0, 370.0], Fill::Solid([252, 250, 244]), 0.0).turned(a).shade(24.0, 10.0, 0.22);
+            k.art([x + 30.0, 30.0, 240.0, 310.0], art, ShapeKind::Rect, 0.0).turned(a);
+        }
+    };
 }
 
 /// The layers of a component for a slide 1920 units wide, and the pictures they need. The corner is at the origin.

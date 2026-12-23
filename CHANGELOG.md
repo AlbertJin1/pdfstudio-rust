@@ -7,19 +7,27 @@
 A whole new part of PDF Studio for making slides, posters, cards and posts, and a bar with the date and time.
 
 ### Design Studio (new)
-- Make slides, posters, price signs, menus, cards and posts from 77 templates, 26 page sizes or your own size.
-- See all pages of a template in any of 26 styles before you use it, or add single pages to your design.
+- Make slides, posters, price signs, menus, cards and posts from 103 templates, 26 page sizes or your own size.
+- See all pages of a template in any of 32 styles before you use it, or add single pages to your design.
 - Everything is a layer: move, resize, turn, group, lock, hide, rename and reorder it, with guides that snap.
-- 101 ready-made components, 34 pictures painted in your colours, shapes, icons, charts, tables, QR codes and drawing.
+- 129 ready-made components, 34 pictures painted in your colours, 89 shapes, icons, tables, QR codes and drawing.
+- 14 kinds of charts, 10 patterns, bent and curved lines, and ready-made styles for shapes, text, pictures, tables and charts.
 - Save your own components and templates, also from SVG files and pictures.
 - Text effects such as neon, sticker and bent text. Copy the style of a layer to others.
 - Find and replace, slide numbers, and slides from an Excel list, for example badges or price labels.
-- Present on the whole screen with transitions and speaker notes.
-- Export as PDF with real text, PowerPoint you can edit, PNG or JPG. Open PowerPoint files and PDFs as designs.
+- Present on the whole screen, in the window, or with notes and the next slide on your own screen while the audience sees the slides.
+- 12 transitions, layers that come in on a click, slides that go on by themselves, a pen and a laser pointer.
+- See all slides at once with F6 to sort, copy, hide or delete several together.
+- Export as PDF with real text, PowerPoint you can edit, PNG, JPG, a moving GIF or a handout to print. Open PowerPoint files and PDFs as designs.
 - Designs are saved by themselves.
 
 ### Look and feel
 - A bar along the bottom of the window shows the date, the time and the developer. Click the name for About.
+
+### Fixed
+- Presenting covers the whole screen, also when the window was maximized, and the window comes back as it was.
+- The choices in Split, PDF to Word and Export react to a click again after the dialog has moved.
+- PowerPoint opens designs with arc lines, and shows patterns the way they look here.
 
 ## 4.0.0 — Rust edition
 

@@ -51,10 +51,13 @@ impl Designer {
 
     pub(super) fn tools_menu(&mut self, ui: &mut Ui, app: &mut App) {
         widgets::menu_setup(ui, 260.0);
+        if widgets::command(ui, Icon::Grid, "See all slides", "F6", true) {
+            self.sort_slides(true);
+        }
         if widgets::command(ui, Icon::Search, "Find and replace…", "Ctrl+F", true) {
             self.open_tool(app, Tool::find());
         }
-        if widgets::command(ui, Icon::Grid, "Make slides from a list…", "", true) {
+        if widgets::command(ui, Icon::Copy, "Make slides from a list…", "", true) {
             self.open_tool(app, Tool::List { text: String::new(), rows: Vec::new(), note: String::new() });
         }
         if widgets::command(ui, Icon::Numbers, "Slide numbers and footer…", "", true) {

@@ -95,7 +95,13 @@ impl Designer {
             // Only near the line itself, not in its whole box.
             Kind::Line(l) => {
                 let q = i.local(p);
-                q[0] > -slack && q[0] < i.w + slack && (q[1] - i.h / 2.0).abs() < (l.stroke.width * 0.8).max(7.0 / self.view.scale)
+                let reach = (l.stroke.width * 0.8).max(7.0 / self.view.scale);
+                let run = crate::design::shape::flatten(&crate::design::line_path(l.way, i.w, i.h, i.angle), 1.0);
+                run.iter().flat_map(|l| l.0.windows(2)).any(|s| {
+                    let d = [s[1][0] - s[0][0], s[1][1] - s[0][1]];
+                    let t = (((q[0] - s[0][0]) * d[0] + (q[1] - s[0][1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-6)).clamp(0.0, 1.0);
+                    (q[0] - s[0][0] - d[0] * t).hypot(q[1] - s[0][1] - d[1] * t) < reach
+                })
             }
             Kind::Ink(ink) => {
                 let q = i.local(p);
@@ -222,8 +228,11 @@ impl Designer {
             let design = self.design.as_ref().expect("open");
             let slide = &design.slides[self.page];
             let inner = painter.with_clip_rect(rect.intersect(window));
-            self.paint.back(&inner, slide, design, rect, Color32::WHITE);
-            for item in slide.items.iter().filter(|i| !i.hidden) {
+            let playing = self.preview.is_some();
+            if !playing {
+                self.paint.back(&inner, slide, design, rect, Color32::WHITE);
+            }
+            for item in slide.items.iter().filter(|i| !i.hidden && !playing) {
                 if cropping == Some(item.id) {
                     // The whole picture shows faintly around the part that is used.
                     if let Kind::Picture(pic) = &item.kind {
@@ -251,6 +260,8 @@ impl Designer {
                 self.paint.layer(&inner, item, &design.assets, origin, scale, Default::default());
             }
         }
+        let shown = painter.with_clip_rect(rect.intersect(window));
+        self.play(&shown, rect, scale);
         if let Some(Drag::Ink(points)) = &self.drag {
             let (color, width) = self.pen;
             let (width, alpha) = if self.tool == Tool::Marker { (width * 3.0, 0.45) } else { (width, 1.0) };

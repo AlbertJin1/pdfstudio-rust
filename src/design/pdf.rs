@@ -223,6 +223,16 @@ impl Writer<'_> {
                     path(out, p);
                     let _ = writeln!(out, "W n /{name} sh");
                 }
+                Fill::Pattern { pattern, ink, paper, size } => {
+                    path(out, p);
+                    let _ = writeln!(out, "W n");
+                    color(out, paper, false);
+                    path(out, p);
+                    let _ = writeln!(out, "f");
+                    color(out, ink, false);
+                    path(out, &render::pattern(pattern, size, render::path_bounds(p)));
+                    let _ = writeln!(out, "f");
+                }
             },
             Op::Stroke { path: p, border, round, .. } => {
                 color(out, border.color, true);

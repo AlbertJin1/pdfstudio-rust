@@ -8,7 +8,7 @@ use crate::design::chart::{Chart, ChartKind, Series};
 use crate::design::shape::ShapeKind;
 use crate::design::templates::SIZES;
 use crate::design::text::{Align, Effect, List, VAlign};
-use crate::design::{Adjust, Border, Dash, Entrance, Fill, Item, Kind, Rgb, Shadow, Table, Tip, Transition};
+use crate::design::{Pattern, Way, Adjust, Border, Dash, Entrance, Fill, Item, Kind, Motion, Rgb, Shadow, Table, Tip, Transition};
 use crate::ui::app::App;
 use crate::ui::dock::{self, Dock, Part, Side as Edge};
 use crate::ui::icons::{self, Icon};
@@ -16,7 +16,6 @@ use crate::ui::theme::{self, pal};
 use crate::ui::{anim, widgets};
 
 const DASHES: [(Dash, &str); 3] = [(Dash::Solid, "Solid"), (Dash::Dashed, "Dashed"), (Dash::Dotted, "Dotted")];
-const ENTRANCES: [(Entrance, &str); 5] = [(Entrance::None, "None"), (Entrance::Fade, "Fade in"), (Entrance::Rise, "Rise"), (Entrance::Pan, "From the left"), (Entrance::Pop, "Pop")];
 
 fn named<T: Clone>(list: &[(T, &str)]) -> Vec<(T, String)> {
     list.iter().map(|(v, l)| (v.clone(), l.to_string())).collect()
@@ -107,13 +106,15 @@ impl Designer {
             None,
             Solid,
             Gradient,
+            Pattern,
         }
         let mut way = match fill {
             Fill::None => Way::None,
             Fill::Solid(_) => Way::Solid,
             Fill::Gradient { .. } => Way::Gradient,
+            Fill::Pattern { .. } => Way::Pattern,
         };
-        let options: &[(Way, &str)] = if may_be_none { &[(Way::None, "None"), (Way::Solid, "Colour"), (Way::Gradient, "Gradient")] } else { &[(Way::Solid, "Colour"), (Way::Gradient, "Gradient")] };
+        let options: &[(Way, &str)] = if may_be_none { &[(Way::None, "None"), (Way::Solid, "Colour"), (Way::Gradient, "Gradient"), (Way::Pattern, "Pattern")] } else { &[(Way::Solid, "Colour"), (Way::Gradient, "Gradient"), (Way::Pattern, "Pattern")] };
         let look = self.d().look.colors;
         if widgets::segmented_wide(ui, &mut way, options) {
             let first = before.first().unwrap_or(look[4]);
@@ -121,6 +122,7 @@ impl Designer {
                 Way::None => Fill::None,
                 Way::Solid => Fill::Solid(first),
                 Way::Gradient => Fill::Gradient { from: first, to: if first == look[5] { look[4] } else { look[5] }, angle: 45.0, radial: false },
+                Way::Pattern => Fill::Pattern { pattern: Pattern::Dots, ink: if first == look[4] { look[0] } else { look[4] }, paper: first, size: 44.0 * self.unit() },
             };
         }
         if let Fill::Gradient { .. } = fill {
@@ -151,6 +153,36 @@ impl Designer {
             });
         }
         match fill {
+            Fill::Pattern { pattern, ink, paper, size } => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    for (kind, name, _) in Pattern::ALL {
+                        let (rect, response) = ui.allocate_exact_size(vec2(38.0, 30.0), Sense::click());
+                        ui.painter().rect_filled(rect, CornerRadius::ZERO, theme::rgb(*paper));
+                        let inner = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                        let marks = crate::design::render::pattern(kind, if kind == Pattern::Checks { 8.0 } else { 13.0 }, [rect.left(), rect.top(), rect.right(), rect.bottom()]);
+                        for (line, _) in crate::design::shape::flatten(&marks, 0.6) {
+                            let points: Vec<egui::Pos2> = line.iter().map(|p| pos2(p[0], p[1])).collect();
+                            // Zigzags and waves are the only marks with corners pointing inwards.
+                            if matches!(kind, Pattern::Zigzag | Pattern::Waves) {
+                                let half = points.len() / 2;
+                                let middle = (0..half).map(|i| points[i] + (points[points.len() - 1 - i] - points[i]) * 0.5).collect();
+                                inner.add(egui::Shape::line(middle, Stroke::new(3.0, theme::rgb(*ink))));
+                            } else {
+                                inner.add(egui::Shape::convex_polygon(points, theme::rgb(*ink), Stroke::NONE));
+                            }
+                        }
+                        let on = *pattern == kind;
+                        ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(if on { 2.0 } else { 1.0 }, if on { pal().accent } else { pal().btn_border }), StrokeKind::Outside);
+                        if response.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            *pattern = kind;
+                        }
+                    }
+                });
+                self.color_row(ui, "Marks", ink);
+                self.color_row(ui, "Behind", paper);
+                widgets::slider_row(ui, "Size", size, 12.0..=240.0, None, "", 0);
+            }
             Fill::None => {}
             Fill::Solid(c) => _ = self.color_row(ui, "Colour", c),
             Fill::Gradient { from, to, angle, radial } => {
@@ -198,8 +230,29 @@ impl Designer {
         if row(ui, "Transition", |ui, w| widgets::select(ui, "transition", &mut transition, &named(&Transition::ALL), w)) {
             self.slide_mut().transition = transition;
         }
-        if self.d().slides.len() > 1 && widgets::button_ex(ui, Some(Icon::Layers), "Same transition everywhere", widgets::Kind::Secondary, true).clicked() {
-            self.d_mut().slides.iter_mut().for_each(|s| s.transition = transition);
+        if transition == Transition::Morph {
+            widgets::small(ui, "Layers that are also on the slide before glide to their new place. Duplicate a slide, then move things on the copy.");
+        }
+        let mut seconds = self.slide().seconds;
+        if widgets::slider_row(ui, "Next after", &mut seconds, 0.0..=60.0, Some(0.0), " s", 0) {
+            self.slide_mut().seconds = seconds;
+        }
+        widgets::small(ui, if seconds > 0.0 { "The next slide comes by itself." } else { "At 0 the slide waits for a click." });
+        if self.d().slides.len() > 1 && widgets::button_ex(ui, Some(Icon::Layers), "Same on every slide", widgets::Kind::Secondary, true).clicked() {
+            self.d_mut().slides.iter_mut().for_each(|s| (s.transition, s.seconds) = (transition, seconds));
+        }
+        self.slide_animation(ui);
+        let mut repeat = self.d().repeat;
+        // The switch stays clear of the scroll bar.
+        let room = ui.available_width() - 8.0;
+        let switch = ui.scope(|ui| {
+            ui.set_max_width(room);
+            widgets::toggle_row(ui, &mut repeat, "Start again at the end", "For a screen that runs by itself")
+        });
+        if switch.inner.changed() {
+            let now = ui.input(|i| i.time);
+            self.d_mut().repeat = repeat;
+            self.touched(now);
         }
         heading(ui, "Speaker notes");
         let width = ui.available_width() - 6.0;
@@ -219,6 +272,35 @@ impl Designer {
             self.view.fit();
         }
         widgets::small(ui, "Everything is fitted to the new size. Undo brings the old one back.");
+    }
+
+    /// One entrance for everything on the slide.
+    fn slide_animation(&mut self, ui: &mut Ui) {
+        if self.slide().items.is_empty() {
+            return;
+        }
+        let first = self.slide().items[0].clone();
+        let same = self.slide().items.iter().all(|i| i.entrance == first.entrance);
+        let mut choice = same.then_some(first.entrance);
+        let mut options: Vec<(Option<Entrance>, String)> = Entrance::ALL.iter().map(|e| (Some(e.0), e.1.to_string())).collect();
+        if !same {
+            options.push((None, "Different ones".into()));
+        }
+        if row(ui, "Layers come in", |ui, w| widgets::select(ui, "slide-entrance", &mut choice, &options, w))
+            && let Some(entrance) = choice
+        {
+            self.slide_mut().items.iter_mut().for_each(|i| i.entrance = entrance);
+            self.preview();
+        }
+        if self.slide().items.iter().any(|i| i.entrance != Entrance::None) {
+            let mut click = self.slide().items.iter().any(|i| i.entrance != Entrance::None && i.on_click);
+            if row(ui, "Start", |ui, _| widgets::segmented(ui, &mut click, &[(false, "By itself"), (true, "On click")])) {
+                self.slide_mut().items.iter_mut().filter(|i| i.entrance != Entrance::None).for_each(|i| i.on_click = click);
+            }
+            if widgets::button_ex(ui, Some(Icon::Play), "Play the slide", widgets::Kind::Secondary, true).clicked() {
+                self.preview();
+            }
+        }
     }
 
     fn item_settings(&mut self, ui: &mut Ui, app: &mut App) {
@@ -241,6 +323,7 @@ impl Designer {
             }
             return;
         }
+        self.style_tiles(ui, &first);
         let shaped = self.picked().any(|i| matches!(i.kind, Kind::Shape(_)));
         let worded = self.picked().any(|i| matches!(i.kind, Kind::Text(_) | Kind::Table(_)) || matches!(&i.kind, Kind::Shape(s) if !s.text.is_empty())) || self.typing.is_some();
         match &first.kind {
@@ -278,6 +361,50 @@ impl Designer {
         }
         widgets::fold(ui, "Position and size", |ui| self.place_settings(ui, &first, count));
         widgets::fold(ui, "Effects", |ui| self.effect_settings(ui, &first));
+        widgets::fold(ui, "Animation", |ui| self.animation_settings(ui, &first));
+    }
+
+    /// Ready-made looks for the kind of layer that is chosen.
+    fn style_tiles(&mut self, ui: &mut Ui, first: &Item) {
+        let look = self.d().look.clone();
+        let ready = super::styles::all(first, &look, self.unit());
+        if ready.is_empty() {
+            return;
+        }
+        let key = super::panels::key_of(&look);
+        let kind = std::mem::discriminant(&first.kind);
+        let form = match &first.kind {
+            Kind::Shape(s) => format!("{:?}{}", s.kind, s.path.is_empty()),
+            Kind::Line(l) => format!("{:?}", l.way),
+            Kind::Chart(c) => c.round().to_string(),
+            _ => String::new(),
+        };
+        let mut chosen = None;
+        widgets::fold(ui, "Ready-made styles", |ui| {
+            let count = ready.len();
+            super::panels::tiles(ui, count, 4, 50.0, |ui, i, rect, response| {
+                super::tile_frame(ui, rect, &response, false);
+                ui.painter().rect_filled(rect.shrink(3.0), CornerRadius::same(7), theme::rgb(look.colors[0]));
+                let style = &ready[i];
+                if let Some((texture, size)) = self.paint.art(ui.ctx(), &format!("style{kind:?}{form}{i}{key}"), rect.shrink(6.0).size(), || super::styles::sample(style, first, &look)) {
+                    super::panels::picture(ui, &texture, egui::Rect::from_center_size(rect.center(), size), 0);
+                }
+                let response = response.on_hover_text(style.name);
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, style.name));
+                if response.clicked() {
+                    chosen = Some(i);
+                }
+            });
+        });
+        if let Some(i) = chosen {
+            self.finish_typing();
+            let style = &ready[i];
+            self.each(|item| {
+                if std::mem::discriminant(&item.kind) == kind {
+                    (style.apply)(item);
+                }
+            });
+        }
     }
 
     fn place_settings(&mut self, ui: &mut Ui, first: &Item, count: usize) {
@@ -369,14 +496,37 @@ impl Designer {
                 self.each(|i| i.shadow = Some(s));
             }
         }
-        let mut entrance = first.entrance;
-        if row(ui, "Comes in", |ui, w| widgets::select(ui, "entrance", &mut entrance, &named(&ENTRANCES), w)) {
-            self.each(|i| i.entrance = entrance);
-        }
         let mut link = first.link.clone();
         if row(ui, "Link", |ui, w| widgets::text_input(ui, &mut link, "www.example.com", w)).changed() {
             self.each(|i| i.link = link.clone());
         }
+    }
+
+    fn animation_settings(&mut self, ui: &mut Ui, first: &Item) {
+        let mut entrance = first.entrance;
+        if row(ui, "Comes in", |ui, w| widgets::select(ui, "entrance", &mut entrance, &named(&Entrance::ALL), w)) {
+            self.each(|i| i.entrance = entrance);
+            self.preview();
+        }
+        if entrance != Entrance::None {
+            let mut click = first.on_click;
+            if row(ui, "Starts", |ui, _| widgets::segmented(ui, &mut click, &[(false, "By itself"), (true, "On click")])) {
+                self.each(|i| i.on_click = click);
+            }
+            let mut delay = first.delay;
+            if widgets::slider_row(ui, "Wait", &mut delay, 0.0..=10.0, Some(0.0), " s", 1) {
+                self.each(|i| i.delay = delay);
+            }
+        }
+        let mut motion = first.motion;
+        if row(ui, "Then moves", |ui, w| widgets::select(ui, "motion", &mut motion, &named(&Motion::ALL), w)) {
+            self.each(|i| i.motion = motion);
+            self.preview();
+        }
+        if widgets::button_ex(ui, Some(Icon::Play), "Play the slide", widgets::Kind::Secondary, true).clicked() {
+            self.preview();
+        }
+        widgets::small(ui, "Layers come in from the bottom of the layer list to the top.");
     }
 
     fn text_settings(&mut self, ui: &mut Ui, first: &Item) {
@@ -598,6 +748,7 @@ impl Designer {
         let mut l = line.clone();
         self.color_row(ui, "Colour", &mut l.stroke.color);
         widgets::slider_row(ui, "Width", &mut l.stroke.width, 1.0..=60.0, None, "", 0);
+        row(ui, "Run", |ui, w| widgets::select(ui, "line-way", &mut l.way, &named(&Way::ALL), w));
         row(ui, "Kind", |ui, w| widgets::select(ui, "line-dash", &mut l.stroke.dash, &named(&DASHES), w));
         let tips = named(&[(Tip::None, "Nothing"), (Tip::Arrow, "Arrow"), (Tip::Circle, "Point"), (Tip::Bar, "Bar")]);
         row(ui, "Start", |ui, w| widgets::select(ui, "tip-start", &mut l.start, &tips, w));

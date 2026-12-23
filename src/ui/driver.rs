@@ -216,6 +216,8 @@ fn run(app: &mut App, ctx: &egui::Context, d: &mut Driver, line: &str) {
             _ => Mode::Home,
         }),
         "theme" => app.prefs.theme = if rest == "dark" { crate::prefs::ThemeMode::Dark } else { crate::prefs::ThemeMode::Light },
+        "maximize" => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(rest != "off")),
+        "window" => d.log(&format!("{} egui={:?} ppp={}", super::window::describe(), ctx.content_rect(), ctx.pixels_per_point())),
         "close_modal" => app.modal = None,
         "size" => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(numbers.first().copied().unwrap_or(1360.0) / ppp, numbers.get(1).copied().unwrap_or(860.0) / ppp))),
         "answer" => {
@@ -254,9 +256,11 @@ fn run(app: &mut App, ctx: &egui::Context, d: &mut Driver, line: &str) {
                 d.log(&format!("toast: {}", t.text));
             }
         }
-        "shot" | "quick" => {
+        "shot" | "quick" | "shot2" => {
             let path = d.out.join(format!("{rest}.png"));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
+            // `shot2` is the window with the slides on a second screen.
+            let window = if name == "shot2" { egui::ViewportId::from_hash_of("present-slides") } else { egui::ViewportId::ROOT };
+            ctx.send_viewport_cmd_to(window, egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
                 let [w, h] = image.size;
                 let bytes: Vec<u8> = image.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b(), 255]).collect();
                 if let Some(png) = image::RgbaImage::from_raw(w as u32, h as u32, bytes) {
