@@ -80,13 +80,27 @@ DPI it is actually displayed at, JPEG for photos / lossless for flat artwork, gr
 merging; optional Ghostscript second engine; optional raster fallback; integrity check (page count/sizes, text,
 links) and before/after preview. Example from the tests: a 6.0 MB image PDF → 89 KB with all text intact.
 
+**Design Studio** (own tab) — slides, posters, signs, menus, cards, documents and social posts built from layers.
+77 templates (presentations with 6 to 8 pages, social media, print, cards, documents) that can be seen with all pages in any
+style before one is used; single pages can be added to an open design. 26 page sizes or your own in pixels, mm or inches,
+17 slide layouts, 26 styles (colours and fonts for the whole design, shuffle, light or dark), 34 painted pictures that take
+on the colours of the design, and 101 ready-made components. Your own components come from layers, SVG, pictures or files and
+can be renamed, changed, copied and shared; designs can be kept as templates. Text with rich formatting, lists, eight
+effects and a bend; shapes, lines, icons, pictures with crop, frames and corrections, tables, charts, QR codes, pen,
+highlighter and eraser. Move, resize, rotate, snap, align, space evenly, group, lock, hide, rename and reorder layers;
+shadows, opacity, gradients, links and entrances; copy a style; undo for everything. Find and replace, slide numbers and
+footer, and slides from a list (`{Name}` on the slide, rows from Excel or CSV). Present full screen with transitions and
+speaker notes. Export to PDF (vector, searchable text), PowerPoint (editable text, shapes and tables), PNG or JPG, or send it
+to the workspace or Edit PDF. Opens `.psdesign`, `.pptx` and PDF files. Designs save themselves in
+`%APPDATA%\PDF Studio\designs`, components in `components` and templates in `templates` next to it.
+
 **Photo Editing** (own tab) — crop with aspect presets, rotate, flip, resize, brightness/contrast/saturation, blur,
 black & white, sepia, text watermark (position/size/opacity/colour), export JPG/PNG/WebP without EXIF/GPS, save one
 or all, apply settings to all photos.
 
-**Interface** — follows the Electron design: custom title bar with document tabs, breadcrumb bar, collapsible
-sidebar (`Ctrl+B`), card-based Overview, Convert and workspace screens. The sidebar and the side panels of Edit PDF and
-Photo Editing can be resized by dragging their edge and collapsed; the app remembers it. Dialogs close with `Esc` or a
+**Interface** — follows the Electron design: custom title bar with document tabs, status bar with date, time and developer, breadcrumb bar, collapsible
+sidebar (`Ctrl+B`), card-based Overview, Convert and workspace screens. The sidebar and the side panels of Edit PDF,
+Design Studio and Photo Editing can be resized by dragging their edge and collapsed; the app remembers it. Dialogs close with `Esc` or a
 click outside them.
 
 **App** — light/dark/system theme, six accents, text size, density, high contrast, reduced motion; guided tour that points at the real controls (F1);
@@ -131,10 +145,11 @@ src/
 ├── workspace.rs         sources, page list, selection, undo/redo
 ├── pdf/                 compose · render · split · images · compress · secure (lopdf, AES-256)
 │                        word_export (PDF→DOCX) · word_import (DOCX→PDF) · edit (Edit PDF engine) · geometry
+├── design/              Design Studio engine: layers, text, shapes, charts, templates, renderer, PDF and PowerPoint
 ├── imaging.rs           format conversion, photo pipeline, watermark text
 ├── ocr.rs               Windows OCR / Tesseract
 ├── services/            monitor (telemetry/access/updates/reviews) · history
-└── ui/                  app shell · views · modals · editor · photo · signature · theme · widgets · icons · jobs · thumbs
+└── ui/                  app shell · views · modals · editor · design · photo · signature · theme · widgets · icons · jobs · thumbs
 ```
 
 Long operations run on worker threads with a progress overlay; thumbnails and editor pages render on background

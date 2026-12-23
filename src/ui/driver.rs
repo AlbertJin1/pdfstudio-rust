@@ -173,6 +173,15 @@ fn run(app: &mut App, ctx: &egui::Context, d: &mut Driver, line: &str) {
             d.events.push_back((vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), modifiers: none, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown }], none));
             settle = 500;
         }
+        "key" if matches!(rest, "ctrl+c" | "ctrl+x" | "ctrl+v") => {
+            let event = match rest {
+                "ctrl+c" => Event::Copy,
+                "ctrl+x" => Event::Cut,
+                _ => Event::Paste("PDF Studio design layers".into()),
+            };
+            d.events.push_back((vec![event], none));
+        }
+        "paste" => d.events.push_back((vec![Event::Paste(rest.into())], none)),
         "key" => {
             if let Some((key, mods)) = parse_key(rest) {
                 d.events.push_back((vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: mods }], mods));
@@ -203,6 +212,7 @@ fn run(app: &mut App, ctx: &egui::Context, d: &mut Driver, line: &str) {
             "settings" => Mode::Settings,
             "edit" => Mode::Edit,
             "photo" => Mode::Photo,
+            "design" => Mode::Design,
             _ => Mode::Home,
         }),
         "theme" => app.prefs.theme = if rest == "dark" { crate::prefs::ThemeMode::Dark } else { crate::prefs::ThemeMode::Light },
@@ -237,6 +247,9 @@ fn run(app: &mut App, ctx: &egui::Context, d: &mut Driver, line: &str) {
         "state" => {
             let pages: Vec<String> = app.ws.pages.iter().map(|p| format!("{}{}:{}", if app.ws.selected.contains(&p.id) { "*" } else { "" }, p.label, p.rotation)).collect();
             d.log(&format!("mode={:?} modal={} sources={} pages=[{}]", app.mode, app.modal.is_some(), app.ws.sources.len(), pages.join(", ")));
+            if let Some(design) = &app.designer {
+                d.log(&design.describe());
+            }
             for t in &app.toasts {
                 d.log(&format!("toast: {}", t.text));
             }

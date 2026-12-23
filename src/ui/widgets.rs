@@ -462,6 +462,9 @@ pub fn slider_row(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::Ra
             if icon_button_sized(&mut spot, Icon::Undo, "Back to normal", true, false, 20.0).clicked() {
                 *value = normal;
             }
+        } else {
+            // The slider keeps its id when the arrow appears, or the click that moved it would count for the arrow.
+            ui.skip_ahead_auto_ids(1);
         }
         slider_value(ui, value, range, suffix, decimals);
     });
@@ -888,7 +891,7 @@ pub fn color_edit(ui: &mut Ui, rgb: &mut [u8; 3]) -> bool {
 }
 
 /// Colour field, hue bar and code.
-fn color_panel(ui: &mut Ui, rgb: &mut [u8; 3]) {
+pub fn color_panel(ui: &mut Ui, rgb: &mut [u8; 3]) {
     use egui::ecolor::{Hsva, HsvaGamma};
     const WIDTH: f32 = 216.0;
     let p = pal();

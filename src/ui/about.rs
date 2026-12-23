@@ -16,7 +16,7 @@ const WIDTH: f32 = 640.0;
 const HERO: f32 = 150.0;
 const EDGE: f32 = 24.0;
 const RADIUS: f32 = 16.0;
-const DEVELOPER: &str = "Jessie Albert Regualos";
+pub const DEVELOPER: &str = "Jessie Albert Regualos";
 
 pub struct About {
     opened: Instant,

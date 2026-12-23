@@ -29,6 +29,7 @@ pub enum Mode {
     Settings,
     Edit,
     Photo,
+    Design,
 }
 
 impl Mode {
@@ -41,6 +42,7 @@ impl Mode {
             Mode::Settings => "Settings",
             Mode::Edit => "Edit PDF",
             Mode::Photo => "Photo Editing",
+            Mode::Design => "Design Studio",
         }
     }
     pub fn icon(self) -> Icon {
@@ -52,6 +54,7 @@ impl Mode {
             Mode::Settings => Icon::Settings,
             Mode::Edit => Icon::FilePen,
             Mode::Photo => Icon::Crop,
+            Mode::Design => Icon::Shapes,
         }
     }
 }
@@ -191,6 +194,7 @@ pub struct App {
     pub main_mode: Mode,
     pub editor: Option<Box<Editor>>,
     pub photo: Option<Box<PhotoEditor>>,
+    pub designer: Option<Box<super::design::Designer>>,
     pub modal: Option<Modal>,
     pub toasts: Vec<Toast>,
     toast_count: u64,
@@ -262,6 +266,7 @@ impl App {
             main_mode: Mode::Home,
             editor: None,
             photo: None,
+            designer: None,
             modal: None,
             toasts: Vec::new(),
             toast_count: 0,
@@ -405,6 +410,10 @@ impl App {
                     self.editor = Some(Box::new(Editor::empty()));
                 }
             }
+            Mode::Design => {
+                self.designer.get_or_insert_default();
+                self.mode = mode;
+            }
             Mode::Photo => {
                 if self.photo.is_none() {
                     self.photo = Some(Box::new(PhotoEditor::default()));
@@ -446,6 +455,10 @@ impl App {
     pub fn import_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             return;
+        }
+        // Designs and presentations open in the Design Studio.
+        if let Some(design) = paths.iter().find(|p| super::design::Designer::takes(p)) {
+            return super::design::Designer::open_file(ctx, self, design.clone());
         }
         let count = paths.len();
         self.spawn(ctx, if count == 1 { "Opening document" } else { "Opening documents" }, move |progress| {
@@ -565,6 +578,14 @@ impl App {
                 return;
             }
         }
+        if self.mode == Mode::Design
+            && let Some(mut designer) = self.designer.take()
+        {
+            let at = designer.drop_point(ctx);
+            designer.add_files(ctx, self, dropped, at);
+            self.designer = Some(designer);
+            return;
+        }
         if self.mode == Mode::Photo {
             if let Some(photo) = self.photo.as_mut() {
                 photo.add_paths(&dropped);
@@ -592,6 +613,12 @@ impl App {
         }
         let editing_text = ctx.memory(|m| m.focused().is_some()) && ctx.egui_wants_keyboard_input();
         let pressed = |key: Key, mods: Modifiers| ctx.input_mut(|i| i.consume_key(mods, key));
+        if self.mode == Mode::Design {
+            if pressed(Key::F1, Modifiers::NONE) {
+                self.modal = Some(Modal::Guide(super::tour::Tour::new(0)));
+            }
+            return;
+        }
         if pressed(Key::O, Modifiers::COMMAND) {
             self.pick_files(ctx, PickKind::Any);
         }
@@ -770,6 +797,20 @@ impl App {
         }
     }
 
+    /// Designs are saved by themselves, so there is nothing to ask.
+    pub fn close_design_tab(&mut self) {
+        if let Some(mut designer) = self.designer.take() {
+            designer.save_now();
+        }
+        if self.mode == Mode::Design {
+            self.mode = self.main_mode;
+        }
+    }
+
+    fn presenting(&self) -> bool {
+        self.mode == Mode::Design && self.designer.as_ref().is_some_and(|d| d.presenting())
+    }
+
     fn toasts(&mut self, ctx: &egui::Context) {
         const MOVE: f32 = 0.24;
         const GAP: f32 = 10.0;
@@ -798,10 +839,11 @@ impl App {
         let (side, below) = match self.mode {
             Mode::Workspace => (44.0, 80.0),
             Mode::Edit | Mode::Photo => (18.0, 44.0),
+            Mode::Design => (18.0, 140.0),
             _ => (28.0, 22.0),
         };
         let steps = self.ws.undo_steps();
-        let mut bottom = screen.bottom() - below;
+        let mut bottom = screen.bottom() - below - if self.locked() { 0.0 } else { shell::STATUSBAR_HEIGHT };
         let mut clicked = None;
         let mut moving = false;
         // The newest is at the bottom, older ones move up.
@@ -951,6 +993,7 @@ impl App {
             widgets::dashed_rect(ui, rect, p.accent);
             let text = match self.mode {
                 Mode::Photo => "Drop photos to edit them",
+                Mode::Design => "Drop pictures, a presentation or a design",
                 Mode::Edit => "Drop a PDF to open it in the editor",
                 _ => "Drop PDFs, images or Word files to add them",
             };
@@ -1108,7 +1151,10 @@ impl eframe::App for App {
         self.background_prompts();
         self.shortcuts(&ctx);
 
-        shell::title_bar(self, ui);
+        if !self.presenting() {
+            shell::title_bar(self, ui);
+            shell::status_bar(self, ui);
+        }
         let p = pal();
         match self.mode {
             Mode::Edit => {
@@ -1118,6 +1164,15 @@ impl eframe::App for App {
                 }
                 if self.editor.is_none() && self.mode == Mode::Edit {
                     self.editor = editor;
+                }
+            }
+            Mode::Design => {
+                let mut designer = self.designer.take();
+                if let Some(designer) = designer.as_mut() {
+                    designer.show(ui, self);
+                }
+                if self.designer.is_none() {
+                    self.designer = designer;
                 }
             }
             Mode::Photo => {
@@ -1164,6 +1219,9 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(designer) = self.designer.as_mut() {
+            designer.save_now();
+        }
         self.prefs.save();
         self.monitor.shutdown();
     }

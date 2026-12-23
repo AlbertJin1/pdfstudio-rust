@@ -5,6 +5,7 @@ pub mod anim;
 pub mod app;
 #[cfg(feature = "uidriver")]
 pub mod driver;
+pub mod design;
 pub mod dock;
 pub mod editor;
 pub mod icons;

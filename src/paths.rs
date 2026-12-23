@@ -24,7 +24,7 @@ pub fn data_dir() -> PathBuf {
 /// saved there.
 pub fn prepare() -> bool {
     let dir = data_dir();
-    let made = ["runtime", "signatures", "updates"].iter().all(|sub| std::fs::create_dir_all(dir.join(sub)).is_ok());
+    let made = ["runtime", "signatures", "updates", "designs", "components", "templates"].iter().all(|sub| std::fs::create_dir_all(dir.join(sub)).is_ok());
     let probe = dir.join(format!("write-test-{}", std::process::id()));
     let writable = std::fs::write(&probe, b"").is_ok();
     let _ = std::fs::remove_file(probe);

@@ -33,7 +33,7 @@ struct Step {
     target: Option<&'static str>,
 }
 
-const STEPS: [Step; 10] = [
+const STEPS: [Step; 11] = [
     Step { icon: Icon::Wand, title: "Welcome to PDF Studio", body: "A one-minute look around. Use Next or the arrow keys, and press Esc or click outside to leave at any time.", mode: Mode::Home, target: None },
     Step {
         icon: Icon::Menu,
@@ -77,6 +77,13 @@ const STEPS: [Step; 10] = [
         body: "Photo Editing crops, turns, resizes and corrects pictures, several at once if you like. The original files are never changed.",
         mode: Mode::Workspace,
         target: Some("nav-photo"),
+    },
+    Step {
+        icon: Icon::Shapes,
+        title: "Design something new",
+        body: "The Design Studio makes slides, posters, signs and posts. Choose one of the templates in the colours you like, add components, pictures and text, present on the whole screen, and export as PDF, PowerPoint or pictures.",
+        mode: Mode::Workspace,
+        target: Some("nav-design"),
     },
     Step {
         icon: Icon::Wand,

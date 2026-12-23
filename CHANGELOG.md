@@ -2,6 +2,25 @@
 
 <!-- Everything under a version heading is sent as its release notes: one line per item, at most 3900 characters. -->
 
+## 4.0.1 — Design Studio
+
+A whole new part of PDF Studio for making slides, posters, cards and posts, and a bar with the date and time.
+
+### Design Studio (new)
+- Make slides, posters, price signs, menus, cards and posts from 77 templates, 26 page sizes or your own size.
+- See all pages of a template in any of 26 styles before you use it, or add single pages to your design.
+- Everything is a layer: move, resize, turn, group, lock, hide, rename and reorder it, with guides that snap.
+- 101 ready-made components, 34 pictures painted in your colours, shapes, icons, charts, tables, QR codes and drawing.
+- Save your own components and templates, also from SVG files and pictures.
+- Text effects such as neon, sticker and bent text. Copy the style of a layer to others.
+- Find and replace, slide numbers, and slides from an Excel list, for example badges or price labels.
+- Present on the whole screen with transitions and speaker notes.
+- Export as PDF with real text, PowerPoint you can edit, PNG or JPG. Open PowerPoint files and PDFs as designs.
+- Designs are saved by themselves.
+
+### Look and feel
+- A bar along the bottom of the window shows the date, the time and the developer. Click the name for About.
+
 ## 4.0.0 — Rust edition
 
 PDF Studio rebuilt as a fast native Windows app. Your settings and saved signatures from version 3 are kept.

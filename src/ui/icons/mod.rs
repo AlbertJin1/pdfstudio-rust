@@ -1,6 +1,6 @@
 //! Crisp stroke icons drawn with the egui painter.
 
-mod paths;
+pub(crate) mod paths;
 
 use egui::{Color32, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2};
 
@@ -86,9 +86,37 @@ pub enum Icon {
     SendBack,
     Clipboard,
     Palette,
+    Play,
+    ArrowUp,
+    ArrowDown,
+    Shapes,
+    Group,
+    Ungroup,
+    EyeOff,
+    Unlock,
+    ObjLeft,
+    ObjCenter,
+    ObjRight,
+    ObjTop,
+    ObjMiddle,
+    ObjBottom,
+    SpreadH,
+    SpreadV,
+    Bold,
+    Italic,
+    TextLeft,
+    TextCenter,
+    TextRight,
+    TextJustify,
+    List,
+    Numbers,
+    Upload,
+    Slides,
     WinMin,
     WinMax,
     WinRestore,
+    Calendar,
+    Clock,
 }
 
 /// Paints an icon in the middle of a rectangle.

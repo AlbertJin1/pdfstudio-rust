@@ -15,6 +15,7 @@ use crate::workspace::{PageOverlay, SourceKind};
 
 #[derive(Clone, Copy)]
 pub enum Tool {
+    Design,
     EditPdf,
     Organize,
     PdfToWord,
@@ -31,6 +32,7 @@ pub enum Tool {
 impl Tool {
     pub(super) fn info(self) -> (Icon, &'static str, &'static str) {
         match self {
+            Tool::Design => (Icon::Shapes, "Design Studio", "Make slides, posters, signs and posts from templates, layers and components"),
             Tool::EditPdf => (Icon::FilePen, "Edit PDF", "Edit text and images, add signatures, highlights, stamps and shapes"),
             Tool::Organize => (Icon::Layers, "Merge & organize", "Reorder, rotate, duplicate and combine pages from many files"),
             Tool::PdfToWord => (Icon::FileText, "PDF to Word", "Real headings, lists and tables that look like the PDF"),
@@ -50,7 +52,7 @@ impl Tool {
         match self {
             Tool::EditPdf | Tool::Organize | Tool::ImageToText | Tool::Split => (p.tone_lavender, p.ink_lavender),
             Tool::PdfToWord | Tool::Compress | Tool::WordToPdf => (p.tone_blue, p.ink_blue),
-            Tool::PdfToImages | Tool::PhotoEditing => (p.tone_orange, p.ink_orange),
+            Tool::PdfToImages | Tool::PhotoEditing | Tool::Design => (p.tone_orange, p.ink_orange),
             Tool::ImagesToPdf | Tool::FormatConverter => (p.tone_green, p.ink_green),
         }
     }
@@ -61,6 +63,7 @@ pub fn start_tool(app: &mut App, ctx: &egui::Context, tool: Tool) {
         return;
     }
     match tool {
+        Tool::Design => app.set_mode(Mode::Design),
         Tool::EditPdf => {
             let single_pdf = app.ws.sources.iter().filter(|s| s.kind == SourceKind::Pdf).count() == 1;
             if single_pdf && app.editor.as_ref().map(|e| !e.is_open()).unwrap_or(true) {
@@ -100,7 +103,7 @@ pub fn start_tool(app: &mut App, ctx: &egui::Context, tool: Tool) {
     }
 }
 
-const HOME_TOOLS: [Tool; 9] = [Tool::EditPdf, Tool::Organize, Tool::PdfToWord, Tool::PdfToImages, Tool::Compress, Tool::ImagesToPdf, Tool::ImageToText, Tool::FormatConverter, Tool::PhotoEditing];
+const HOME_TOOLS: [Tool; 12] = [Tool::Design, Tool::EditPdf, Tool::Organize, Tool::PdfToWord, Tool::PdfToImages, Tool::Compress, Tool::ImagesToPdf, Tool::ImageToText, Tool::FormatConverter, Tool::PhotoEditing, Tool::Split, Tool::WordToPdf];
 
 fn tool_grid(app: &mut App, ui: &mut Ui, tools: &[Tool]) {
     let ctx = ui.ctx().clone();

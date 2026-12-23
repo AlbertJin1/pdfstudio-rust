@@ -17,6 +17,7 @@ use crate::services::monitor::UpdateStatus;
 use crate::workspace::SourceKind;
 
 pub const TITLEBAR_HEIGHT: f32 = 46.0;
+pub const STATUSBAR_HEIGHT: f32 = 28.0;
 const SIDEBAR_WIDTH: f32 = 246.0;
 const RAIL_WIDTH: f32 = 66.0;
 
@@ -151,7 +152,7 @@ pub fn title_bar(app: &mut App, ui: &mut Ui) {
                 app.set_mode(Mode::Home);
             }
 
-            let main_active = !matches!(app.mode, Mode::Edit | Mode::Photo);
+            let main_active = !matches!(app.mode, Mode::Edit | Mode::Photo | Mode::Design);
             if tab(ui, Icon::Home, "PDF Studio", main_active, false).0 {
                 app.mode = app.main_mode;
             }
@@ -174,7 +175,16 @@ pub fn title_bar(app: &mut App, ui: &mut Ui) {
                     app.close_photo_tab();
                 }
             }
-            let missing: Vec<(Icon, &str, Mode)> = [(app.editor.is_none(), (Icon::FilePen, "Edit PDF", Mode::Edit)), (app.photo.is_none(), (Icon::Crop, "Photo Editing", Mode::Photo))].into_iter().filter(|m| m.0).map(|m| m.1).collect();
+            if let Some(title) = app.designer.as_ref().map(|d| d.title()) {
+                let (clicked, closed) = tab(ui, Icon::Shapes, &title, app.mode == Mode::Design, true);
+                if clicked {
+                    app.set_mode(Mode::Design);
+                }
+                if closed {
+                    app.close_design_tab();
+                }
+            }
+            let missing: Vec<(Icon, &str, Mode)> = [(app.editor.is_none(), (Icon::FilePen, "Edit PDF", Mode::Edit)), (app.photo.is_none(), (Icon::Crop, "Photo Editing", Mode::Photo)), (app.designer.is_none(), (Icon::Shapes, "Design Studio", Mode::Design))].into_iter().filter(|m| m.0).map(|m| m.1).collect();
             if !missing.is_empty() {
                 let button = add_tab_button(ui, "New tab");
                 if let [(_, _, mode)] = missing[..] {
@@ -211,6 +221,52 @@ pub fn title_bar(app: &mut App, ui: &mut Ui) {
                 }
             });
         });
+    });
+}
+
+/// The line along the bottom of the window: who made the app, today's date and the time.
+pub fn status_bar(app: &mut App, ui: &mut Ui) {
+    let p = pal();
+    let fill = theme::mix(p.panel, p.bg, if p.dark { 0.55 } else { 1.0 });
+    egui::Panel::bottom("statusbar").exact_size(STATUSBAR_HEIGHT).show_separator_line(false).frame(Frame::new().fill(fill)).show(ui, |ui| {
+        let bar = ui.max_rect();
+        let y = bar.center().y;
+        ui.painter().hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, p.border));
+
+        // The developer; a click opens "About".
+        let lead = ui.painter().layout_no_wrap("Developed by".into(), FontId::proportional(11.5), p.weak);
+        let name = ui.painter().layout_no_wrap(super::about::DEVELOPER.into(), theme::bold(11.5), p.soft);
+        let left = bar.left() + 16.0;
+        let hit = Rect::from_min_max(pos2(left - 6.0, bar.top() + 1.0), pos2(left + lead.size().x + 5.0 + name.size().x + 6.0, bar.bottom()));
+        let response = ui.interact(hit, ui.scope_id().with("developer"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "About PDF Studio"));
+        let t = anim::toggle(ui.ctx(), response.id, response.hovered() || response.has_focus());
+        let x = left + lead.size().x + 5.0;
+        ui.painter().galley(pos2(left, y - lead.size().y / 2.0), lead, p.weak);
+        ui.painter().galley_with_override_text_color(pos2(x, y - name.size().y / 2.0), name, anim::blend(p.soft, p.accent_text, t));
+        if response.on_hover_text("About PDF Studio").clicked() && app.modal.is_none() {
+            app.modal = Some(Modal::About(Default::default()));
+        }
+
+        // Date and time, from the right edge.
+        let now = chrono::Local::now();
+        let mut right = bar.right() - 16.0;
+        let parts = [(Icon::Clock, now.format("%-I:%M %p").to_string(), theme::bold(11.5), p.soft), (Icon::Calendar, now.format("%A, %B %-d, %Y").to_string(), FontId::proportional(11.5), p.weak)];
+        for (i, (icon, text, font, color)) in parts.into_iter().enumerate() {
+            if i > 0 {
+                right -= 12.0;
+                ui.painter().vline(right, y - 6.0..=y + 6.0, Stroke::new(1.0, p.border));
+                right -= 12.0;
+            }
+            let galley = ui.painter().layout_no_wrap(text, font, color);
+            right -= galley.size().x;
+            ui.painter().galley(pos2(right, y - galley.size().y / 2.0), galley, color);
+            right -= 19.0;
+            icons::paint(ui.painter(), Rect::from_center_size(pos2(right + 6.5, y), Vec2::splat(13.0)), icon, p.weak);
+        }
+        // Wakes the window when the minute changes, also while nothing else happens.
+        let left = 60_000 - (chrono::Timelike::second(&now) as u64 * 1000 + now.timestamp_subsec_millis() as u64).min(59_999);
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(left + 20));
     });
 }
 
@@ -431,8 +487,9 @@ fn navigation(app: &mut App, ui: &mut Ui, collapsed: bool) {
     for (mode, hint, badge, tooltip) in [
         (Mode::Home, "Ctrl 1", "", "Overview (Ctrl+1)"),
         (Mode::Workspace, "", "", "Page workspace (Ctrl+2)"),
-        (Mode::Edit, "", "NEW", "Edit PDF content"),
-        (Mode::Photo, "", "NEW", "Crop, adjust, watermark and export photos"),
+        (Mode::Design, "", "NEW", "Make slides, posters and posts with layers and templates"),
+        (Mode::Edit, "", "", "Edit PDF content"),
+        (Mode::Photo, "", "", "Crop, adjust, watermark and export photos"),
         (Mode::Convert, "", "TOOLS", "Conversion studio (Ctrl+3)"),
         (Mode::History, "", "", "Recent sources (Ctrl+4)"),
         (Mode::Settings, "", "", "Application settings (Ctrl+5)"),
@@ -441,6 +498,7 @@ fn navigation(app: &mut App, ui: &mut Ui, collapsed: bool) {
         let response = nav_item(ui, collapsed, item, tooltip);
         match mode {
             Mode::Home => first = response.rect,
+            Mode::Design => super::tour::mark(ui, "nav-design", response.rect),
             Mode::Edit => super::tour::mark(ui, "nav-edit", response.rect),
             Mode::Photo => super::tour::mark(ui, "nav-photo", response.rect),
             Mode::Settings => super::tour::mark(ui, "navigation", first.union(response.rect)),

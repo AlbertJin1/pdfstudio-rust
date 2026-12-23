@@ -225,7 +225,7 @@ fn remember_folder(app: &mut App, path: &Path) {
 }
 
 /// Standard dialog frame. Returns (inner, close_requested).
-fn dialog<R>(ctx: &egui::Context, id: &str, eyebrow: &str, title: &str, width: f32, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
+pub(super) fn dialog<R>(ctx: &egui::Context, id: &str, eyebrow: &str, title: &str, width: f32, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
     let p = pal();
     let frame = Frame::new().fill(p.surface).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius::same(16)).inner_margin(Margin::same(22)).shadow(egui::Shadow {
         offset: [0, 14],
@@ -336,6 +336,9 @@ pub enum Modal {
     Review(ReviewState),
     Guide(super::tour::Tour),
     About(super::about::About),
+    DesignExport(super::design::export::Export),
+    DesignTemplate(Box<super::design::browse::Detail>),
+    DesignTool(super::design::tools::Tool),
     Shortcuts,
     UpdateReady,
 }
@@ -392,6 +395,9 @@ impl Modal {
             Modal::Confirm(s) => confirm_dialog(ctx, app, s),
             Modal::Review(s) => review_dialog(ctx, app, s),
             Modal::Guide(tour) => super::tour::show(ctx, app, tour),
+            Modal::DesignTemplate(s) => super::design::browse::show(s, ctx, app),
+            Modal::DesignTool(s) => super::design::tools::show(s, ctx, app),
+            Modal::DesignExport(s) => super::design::export::show(s, ctx, app),
             Modal::About(state) => super::about::show(state, ctx, app),
             Modal::Shortcuts => shortcuts_dialog(ctx),
             Modal::UpdateReady => update_dialog(ctx, app),
@@ -2284,7 +2290,7 @@ fn review_dialog(ctx: &egui::Context, app: &mut App, s: &mut ReviewState) -> boo
 // Shortcuts, update
 
 fn shortcuts_dialog(ctx: &egui::Context) -> bool {
-    let groups: [(&str, &[(&str, &str)]); 4] = [
+    let groups: [(&str, &[(&str, &str)]); 5] = [
         (
             "Everywhere",
             &[("Ctrl+O", "Open documents"), ("Ctrl+1 – 5", "Overview, Workspace, Convert, Recent, Settings"), ("Ctrl+B", "Show or collapse the sidebar"), ("F1", "Quick tour"), ("Esc", "Close dialog / clear selection")],
@@ -2323,6 +2329,27 @@ fn shortcuts_dialog(ctx: &egui::Context) -> bool {
                 ("Arrows", "Nudge (Shift = 10 pt)"),
                 ("Ctrl+Plus / Minus / 0", "Zoom in, out, fit page (or Ctrl+wheel)"),
                 ("PgUp / PgDn", "Previous / next page"),
+            ],
+        ),
+        (
+            "Design Studio",
+            &[
+                ("T / R / O / L", "Text, rectangle, circle, line"),
+                ("Double-click / Enter", "Type, crop, or open a group"),
+                ("Ctrl+C / X / V / D", "Copy, cut, paste, duplicate"),
+                ("Ctrl+Alt+C / V", "Copy / paste the style of a layer"),
+                ("Ctrl+F", "Find and replace"),
+                ("Alt + drag", "Drag a copy"),
+                ("Shift / Ctrl while dragging", "Straight or in steps / without snapping"),
+                ("Ctrl+G / Ctrl+Shift+G", "Group / ungroup"),
+                ("Ctrl+] / Ctrl+[", "One layer up / down (Shift: all the way)"),
+                ("Arrows / Shift+Arrows", "Nudge a little / more"),
+                ("Ctrl+M / PgUp / PgDn", "New slide / previous / next slide"),
+                ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
+                ("Ctrl+wheel / Ctrl+0", "Zoom / fit into the window"),
+                ("Space + drag", "Move the view"),
+                ("Ctrl+E", "Export"),
+                ("F5", "Present (Esc ends, B black, S notes)"),
             ],
         ),
         (

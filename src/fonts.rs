@@ -217,6 +217,17 @@ pub fn system_ref(font: u16, bold: bool, italic: bool) -> Option<&'static FontRe
     system(font, bold, italic).map(|(_, font)| font)
 }
 
+/// Installed font with this family name.
+pub fn system_named(name: &str) -> Option<u16> {
+    static BY_NAME: OnceLock<std::collections::HashMap<&'static str, u16>> = OnceLock::new();
+    BY_NAME.get_or_init(|| system_fonts().iter().enumerate().map(|(i, f)| (f.name.as_str(), i as u16)).collect()).get(name).copied()
+}
+
+/// Whether a family has an italic of its own.
+pub fn system_italic(font: u16) -> bool {
+    system_fonts().get(font as usize).is_some_and(|f| f.files[2].is_some() || f.files[3].is_some())
+}
+
 /// How a word processor lays out a family: ascent and natural line height for size 1, and the font that knows its widths.
 #[derive(Clone, Copy)]
 pub struct LineMetrics {

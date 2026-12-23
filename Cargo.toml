@@ -1,6 +1,6 @@
 [package]
 name = "pdfstudio"
-version = "4.0.0"
+version = "4.0.1"
 edition = "2024"
 description = "PDF Studio — a local-first Windows PDF workspace, rebuilt in Rust with egui."
 authors = ["Jessie Albert Regualos"]

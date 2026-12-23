@@ -13,6 +13,32 @@ fn source(icon: Icon) -> Vec<&'static str> {
     use Icon::*;
     let file = |more: &[&'static str]| FILE.iter().chain(more).copied().collect();
     match icon {
+        ArrowUp => vec!["m5 12 7-7 7 7", "M12 19V5"],
+        ArrowDown => vec!["M12 5v14", "m19 12-7 7-7-7"],
+        Play => vec!["M6 3l14 9-14 9z"],
+        Shapes => vec!["M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z", "@r 3 14 7 7 1", "@c 17.5 17.5 3.5"],
+        Group => vec!["M3 7V5a2 2 0 0 1 2-2h2", "M17 3h2a2 2 0 0 1 2 2v2", "M21 17v2a2 2 0 0 1-2 2h-2", "M7 21H5a2 2 0 0 1-2-2v-2", "@r 7 7 7 5 1", "@r 10 12 7 5 1"],
+        Ungroup => vec!["@r 5 4 8 6 1", "@r 11 14 8 6 1"],
+        EyeOff => vec!["M10.7 5.1A10.7 10.7 0 0 1 21.9 11.7a1 1 0 0 1 0 .7a10.7 10.7 0 0 1-1.4 2.5", "M14.1 14.2a3 3 0 0 1-4.2-4.2", "M17.5 17.5a10.7 10.7 0 0 1-15.4-5.1a1 1 0 0 1 0-.7a10.7 10.7 0 0 1 4.4-5.1", "m2 2 20 20"],
+        Unlock => vec!["@r 3 11 18 11 2", "M7 11V7a5 5 0 0 1 9.9-1"],
+        ObjLeft => vec!["M3 3v18", "@r 7 5 13 5 1", "@r 7 14 8 5 1"],
+        ObjCenter => vec!["M12 2v20", "@r 4 5 16 5 1", "@r 7 14 10 5 1"],
+        ObjRight => vec!["M21 3v18", "@r 4 5 13 5 1", "@r 9 14 8 5 1"],
+        ObjTop => vec!["M3 3h18", "@r 5 7 5 13 1", "@r 14 7 5 8 1"],
+        ObjMiddle => vec!["M2 12h20", "@r 5 4 5 16 1", "@r 14 7 5 10 1"],
+        ObjBottom => vec!["M3 21h18", "@r 5 4 5 13 1", "@r 14 9 5 8 1"],
+        SpreadH => vec!["M3 3v18", "M21 3v18", "@r 9 6 6 12 1"],
+        SpreadV => vec!["M3 3h18", "M3 21h18", "@r 6 9 12 6 1"],
+        Bold => vec!["M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"],
+        Italic => vec!["M19 4h-9", "M14 20H5", "M15 4 9 20"],
+        TextLeft => vec!["M21 6H3", "M15 12H3", "M17 18H3"],
+        TextCenter => vec!["M21 6H3", "M17 12H7", "M19 18H5"],
+        TextRight => vec!["M21 6H3", "M21 12H9", "M21 18H7"],
+        TextJustify => vec!["M21 6H3", "M21 12H3", "M21 18H3"],
+        List => vec!["M8 6h13", "M8 12h13", "M8 18h13", "M3 6h.01", "M3 12h.01", "M3 18h.01"],
+        Numbers => vec!["M10 6h11", "M10 12h11", "M10 18h11", "M4 6h1v4", "M4 10h2", "M6 18H4c0-1 2-2 2-3c0-1-1-1.5-2-1"],
+        Upload => vec!["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "M17 8 12 3 7 8", "M12 3v12"],
+        Slides => vec!["M2 3h20", "M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3", "m7 21 5-5 5 5"],
         Home => vec!["@r 3 3 7 9 1", "@r 14 3 7 5 1", "@r 14 12 7 9 1", "@r 3 16 7 5 1"],
         Layers => vec![
             "M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z",
@@ -34,6 +60,8 @@ fn source(icon: Icon) -> Vec<&'static str> {
             "M21 16h-4",
             "M11 3H9",
         ],
+        Calendar => vec!["M8 2v4", "M16 2v4", "@r 3 4 18 18 2", "M3 10h18"],
+        Clock => vec!["@c 12 12 9", "M12 7v5l3 2"],
         History => vec!["M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8", "M3 3v5h5", "M12 7v5l4 2"],
         Settings => vec![
             "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z",
@@ -145,7 +173,7 @@ pub fn outlines(icon: Icon) -> &'static [Outline] {
     all.entry(icon as u8).or_insert_with(|| source(icon).into_iter().flat_map(parse).collect::<Vec<_>>().leak())
 }
 
-fn parse(path: &str) -> Vec<Outline> {
+pub fn parse(path: &str) -> Vec<Outline> {
     if let Some(circle) = path.strip_prefix("@c ") {
         let v = numbers(circle);
         let points = (0..40).map(|i| (i as f32 * std::f32::consts::TAU / 40.0).sin_cos()).map(|(s, c)| (v[0] + v[2] * c, v[1] + v[2] * s)).collect();
@@ -329,7 +357,7 @@ mod tests {
 
     #[test]
     fn every_icon_stays_on_its_grid() {
-        for i in 0..=Icon::WinRestore as u8 {
+        for i in 0..=Icon::Clock as u8 {
             // The enum has no gaps: it is a plain list.
             let icon: Icon = unsafe { std::mem::transmute(i) };
             if icon == Icon::StarFilled {

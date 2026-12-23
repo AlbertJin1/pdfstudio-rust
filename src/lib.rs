@@ -1,5 +1,6 @@
 //! PDF Studio — library crate (engines and services). The GUI binary lives in `main.rs`.
 
+pub mod design;
 pub mod engine;
 pub mod fonts;
 pub mod imaging;

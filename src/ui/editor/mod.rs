@@ -5,7 +5,7 @@ mod canvas;
 mod find;
 mod panels;
 mod render;
-mod text;
+pub(crate) mod text;
 mod thumbs;
 
 use std::collections::HashMap;
